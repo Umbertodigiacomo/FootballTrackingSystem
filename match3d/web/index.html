@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Match3D Studio — Zero-API Local Football 3D Reconstruction</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="mode-home">
+
+  <!-- ============================================================
+       VIEW 1: HOMEPAGE — UPLOAD, RECONSTRUCT, LIBRARY & TUTORIAL
+       ============================================================ -->
+  <div id="homeView" class="home-view">
+    <nav class="home-nav">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-title">Match3D Studio</div>
+          <div class="brand-sub">100% Local • Zero-API Football 3D Reconstruction Engine</div>
+        </div>
+      </div>
+      <div class="home-nav-links">
+        <a href="#uploadSection" class="nav-link">Upload & Reconstruct</a>
+        <button id="btnGoBoard2dHome" class="btn btn-secondary">📋 Lavagna 2D + Video</button>
+        <button id="btnGoTacticalHome" class="btn btn-accent">🎯 Zone Indifendibili</button>
+        <button id="btnGoStudioNav" class="btn btn-primary">🏟️ 3D Studio</button>
+      </div>
+    </nav>
+
+    <main class="home-container">
+      <!-- Hero Banner -->
+      <section class="hero">
+        <div class="hero-pill">⚡ 100% Offline Local Computer Vision • Zero External APIs • Zero Cloud Uploads</div>
+        <h1>Reconstruct Any Football Match in 3D.<br/><span class="grad-text">Watch From Every Visual Point.</span></h1>
+        <p class="hero-desc">
+          Upload any full match or tactical clip (<code>.mp4</code>, <code>.mov</code>, <code>.mkv</code>, 360p–4K).
+          Match3D automatically calibrates the 105×68m FIFA pitch, tracks all 22 players and the referee,
+          locks onto the ball at 12.5 fps with Viterbi 3D trajectory physics, extracts complete player statistics,
+          and renders an interactive 3D stadium you can explore from any player's eyes or any tripod point.
+        </p>
+        <div class="hero-ctas">
+          <a href="#uploadSection" class="btn btn-primary btn-lg">⬆️ Upload & Reconstruct a Match</a>
+          <button id="btnHeroOpenTactical" class="btn btn-accent btn-lg">🎯 Zone Indifendibili & Scouting</button>
+          <button id="btnHeroOpenLatest" class="btn btn-secondary btn-lg">🏟️ Open 3D Studio</button>
+        </div>
+        <div class="hero-badges">
+          <div class="h-badge">📐 Automatic FIFA 105×68m Calibration</div>
+          <div class="h-badge">⚽ 12.5 fps Dual-Baseline + Viterbi 3D Ball Lock</div>
+          <div class="h-badge">👁️ First-Person Eye POV for All 22 Players</div>
+          <div class="h-badge">📍 Shift+Click Custom Tripod Anywhere</div>
+        </div>
+      </section>
+
+      <!-- Centerpiece: Upload & Reconstruct Studio -->
+      <section id="uploadSection" class="card-panel">
+        <div class="panel-header">
+          <div>
+            <h2>1. Upload or Select a Match Video to Reconstruct</h2>
+            <p class="panel-sub">All processing runs directly on your machine—nothing is ever sent to any external API or cloud server.</p>
+          </div>
+          <div class="source-tabs">
+            <button class="stab active" id="tabUpload">⬆️ Upload Video File</button>
+            <button class="stab" id="tabLocal">📁 Pick Local File on Disk</button>
+          </div>
+        </div>
+
+        <div class="upload-grid">
+          <!-- Left column: Dropzone or Local Path Picker -->
+          <div class="upload-col">
+            <!-- Upload Dropzone Panel -->
+            <div id="panelUpload" class="source-panel">
+              <div id="dropZone" class="dropzone">
+                <input type="file" id="homeUploadInput" accept="video/*,.mp4,.mov,.mkv,.avi,.webm" hidden />
+                <div class="dz-icon">🎬</div>
+                <div class="dz-title">Drag & drop your football match video here</div>
+                <div class="dz-sub">or <span class="dz-browse">click to browse your computer</span></div>
+                <div class="dz-formats">Supports MP4, MOV, MKV, WEBM • Short clips or full 90+ minute matches (360p–4K auto-scaled)</div>
+              </div>
+              <div id="selectedFileCard" class="selected-file-card" style="display:none;">
+                <div class="sf-left">
+                  <span class="sf-icon">🎞️</span>
+                  <div>
+                    <div id="sfName" class="sf-name">match.mp4</div>
+                    <div id="sfMeta" class="sf-meta">0 MB • Ready for local reconstruction</div>
+                  </div>
+                </div>
+                <button id="btnClearFile" class="icon-btn" title="Remove file">✕</button>
+              </div>
+            </div>
+
+            <!-- Local Disk Picker Panel (zero-copy for huge local files!) -->
+            <div id="panelLocal" class="source-panel" style="display:none;">
+              <div class="form-group">
+                <label>Discovered Videos in Workspace (Instant — No Upload Copy)</label>
+                <select id="homeLocalSelect" class="ctrl-select full-w"></select>
+              </div>
+              <div class="form-group" style="margin-top:10px;">
+                <label>Or Paste Any Local File Path on Your Mac</label>
+                <input type="text" id="homeCustomPath" class="ctrl-input" placeholder="/Users/.../Downloads/my_full_match.mp4" />
+              </div>
+              <p class="field-hint">Tip: Picking a local path directly avoids copying multi-gigabyte 90-minute match files.</p>
+            </div>
+          </div>
+
+          <!-- Right column: Configuration & Start CTA -->
+          <div class="config-col">
+            <div class="form-group">
+              <label>Match Title (optional)</label>
+              <input type="text" id="homeMatchTitle" class="ctrl-input" placeholder="e.g., Arsenal vs Barcelona — Full Match" />
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label>Team Identification Preset</label>
+                <select id="homePreset" class="ctrl-select full-w">
+                  <option value="auto" selected>Auto-Detect Teams from Jersey Colors (Any Match)</option>
+                  <option value="mci_tot_2022">2022 Premier League — Man City vs Tottenham XI</option>
+                  <option value="ucl_2022">2022 UCL Final — Liverpool vs Real Madrid XI</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Reconstruction Speed / Precision</label>
+                <select id="homeFps" class="ctrl-select full-w">
+                  <option value="2.0">2.0 fps — Fast Full 90-Min Match (~5–8 min)</option>
+                  <option value="3.0" selected>3.0 fps — Balanced Full Match / Half</option>
+                  <option value="5.0">5.0 fps — High-Precision Clip (12.5 fps Ball Lock)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="customTeamsRow" class="form-row">
+              <div class="form-group">
+                <label>Left-Side Team Name (1st Half)</label>
+                <input type="text" id="homeTeamLeft" class="ctrl-input" placeholder="Home Team" />
+              </div>
+              <div class="form-group">
+                <label>Right-Side Team Name (1st Half)</label>
+                <input type="text" id="homeTeamRight" class="ctrl-input" placeholder="Away Team" />
+              </div>
+            </div>
+
+            <button id="btnHomeStartRecon" class="btn btn-primary btn-lg full-w" style="margin-top:6px;">
+              🚀 Start Local 3D Reconstruction
+            </button>
+          </div>
+        </div>
+
+        <!-- Live 7-Stage Pipeline Progress Tracker -->
+        <div id="homeProgressCard" class="pipeline-progress" style="display:none;">
+          <div class="pp-header">
+            <div>
+              <strong id="hpTitle">Reconstructing Match...</strong>
+              <span id="hpElapsed" class="hp-elapsed">00:00 elapsed</span>
+            </div>
+            <strong id="hpPct" class="hp-pct">0%</strong>
+          </div>
+          <div class="prog-track big"><div class="prog-fill" id="hpFill"></div></div>
+          <div id="hpMsg" class="prog-msg">Initializing local zero-API computer vision pipeline...</div>
+
+          <div class="stage-stepper" id="stageStepper">
+            <div class="step-pill" data-stage="upload">0. Upload</div>
+            <div class="step-pill" data-stage="calibration">1. Pitch Calibration</div>
+            <div class="step-pill" data-stage="homography">2. Camera Tracking</div>
+            <div class="step-pill" data-stage="background">3. Pitch Background</div>
+            <div class="step-pill" data-stage="detection">4. Player Detection</div>
+            <div class="step-pill" data-stage="clustering">5. Team Clustering</div>
+            <div class="step-pill" data-stage="ball_tracking">6. 3D Viterbi Ball Lock</div>
+            <div class="step-pill" data-stage="analytics">7. Stats & 3D Bundle</div>
+          </div>
+
+          <div id="hpDoneRow" class="hp-done-row" style="display:none;">
+            <span class="done-badge">✅ 3D Reconstruction Complete!</span>
+            <button id="btnLaunchNewBundle" class="btn btn-primary">🏟️ Open Match in 3D Studio →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Reconstructed 3D Match Library -->
+      <section id="librarySection" class="home-section">
+        <div class="sec-title-row">
+          <div>
+            <h2>2. Your Reconstructed 3D Matches</h2>
+            <p class="panel-sub">Saved locally in <code>reconstructions/</code> — opens instantly at 60 fps in Three.js WebGL.</p>
+          </div>
+          <button id="btnRefreshLibrary" class="btn btn-secondary">↻ Refresh Library</button>
+        </div>
+        <div id="libraryGrid" class="library-grid"></div>
+      </section>
+
+      <!-- Comprehensive Interactive Tutorial & Controls Guide -->
+      <section id="tutorialSection" class="home-section">
+        <div class="sec-title-row">
+          <div>
+            <h2>3. Quick Tutorial — How Match3D Works & Visual Point Controls</h2>
+            <p class="panel-sub">Everything you need to get crisp 3D reconstructions and explore the match from any angle.</p>
+          </div>
+        </div>
+
+        <div class="tut-steps-grid">
+          <div class="tut-card">
+            <div class="tut-num">STEP 1</div>
+            <h3>Choose the Right Match Footage</h3>
+            <p>
+              Works best with <strong>tactical wide-angle</strong> or <strong>elevated main broadcast cameras</strong> where green turf and white pitch markings are visible.
+              Supports any resolution from <code>360p</code> to <code>4K</code> (automatically normalized to canonical working scale) and handles both short clips and full 90+ minute matches—including automatic <strong>halftime side-swap detection</strong>.
+            </p>
+          </div>
+          <div class="tut-card">
+            <div class="tut-num">STEP 2</div>
+            <h3>Automatic Local Zero-API Reconstruction</h3>
+            <p>
+              The pipeline automatically stitches a player-free FIFA <code>105m × 68m</code> pitch panorama, tracks camera pan/tilt/zoom with zero drift via optical flow + pitch-line ECC, clusters kit colors into two teams + GKs + referee, tracks all 22 players in meters, and runs our <strong>12.5 fps dual-baseline + Viterbi 3D ball tracker</strong> with monocular parallax height estimation.
+            </p>
+          </div>
+          <div class="tut-card">
+            <div class="tut-num">STEP 3</div>
+            <h3>Visualize From Every 3D Angle & Export Stats</h3>
+            <p>
+              Launch the 3D Studio to inspect every pass, run, and pressing trap from <strong>15+ camera viewpoints</strong>—including any player's <strong>First-Person Eye POV</strong> or a custom tripod placed anywhere on the pitch. Toggle <strong>Source Video PiP</strong> to verify tracking frame-by-frame against the real video, and open <strong>📊 Player Stats</strong> or download CSV analytics.
+            </p>
+          </div>
+        </div>
+
+        <h3 class="sub-heading">🎥 Interactive 3D Camera & Control Cheat-Sheet</h3>
+        <div class="controls-guide-grid">
+          <div class="cg-item">
+            <div class="cg-icon">🌐</div>
+            <div>
+              <strong>Free 3D Orbit</strong>
+              <p><kbd>Left-Drag</kbd> orbit 360° • <kbd>Right-Drag</kbd> pan anywhere • <kbd>Scroll</kbd> zoom from grass level to blimp view.</p>
+            </div>
+          </div>
+          <div class="cg-item">
+            <div class="cg-icon">👁️</div>
+            <div>
+              <strong>Player First-Person Eye POV (1.72m)</strong>
+              <p><kbd>Click</kbd> any of the 22 players in 3D, on the 2D radar minimap, or in the left roster to see through their eyes (or switch to 3rd-Person Chase).</p>
+            </div>
+          </div>
+          <div class="cg-item">
+            <div class="cg-icon">✈️</div>
+            <div>
+              <strong>Free Fly Roam</strong>
+              <p>Select <em>Free Fly</em> then use <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly, <kbd>Q</kbd>/<kbd>E</kbd> down/up, <kbd>Drag</kbd> to look, <kbd>Shift</kbd> to boost speed.</p>
+            </div>
+          </div>
+          <div class="cg-item">
+            <div class="cg-icon">📍</div>
+            <div>
+              <strong>Custom Tripod Anywhere</strong>
+              <p><kbd>Shift + Click</kbd> any spot on the 3D pitch or sidelines to anchor a camera tripod there. Adjust height (<code>0.5m–45m</code>) and toggle Auto-Track Ball.</p>
+            </div>
+          </div>
+          <div class="cg-item">
+            <div class="cg-icon">📺</div>
+            <div>
+              <strong>Broadcast, Goal, Bench & Referee POVs</strong>
+              <p>1-click presets for Broadcast Gantry, Ball Cam, Spidercam, Behind Goal L/R, Corner Flag, Manager Benches, Referee POV, and Bird's-Eye 2D.</p>
+            </div>
+          </div>
+          <div class="cg-item">
+            <div class="cg-icon">🧩</div>
+            <div>
+              <strong>Tactical Overlays & Playback</strong>
+              <p><kbd>Space</kbd> play/pause • <kbd>Esc</kbd> return to Free Orbit • Toggle Voronoi Pitch Control, Offside Lines, 3D Pass Network, Ball Arc, Run Trails, and Synced Source Video PiP.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ============================================================
+       VIEW 2: FULL-SCREEN 3D MATCH STUDIO
+       ============================================================ -->
+  <div id="studioView" class="studio-view" style="display:none;">
+    <!-- Full-bleed 3D WebGL Stadium Canvas -->
+    <div id="viewport3d"></div>
+
+    <!-- Top Broadcast HUD Bar -->
+    <header class="topbar glass">
+      <div class="brand">
+        <button id="btnBackHome" class="btn btn-secondary btn-home-back" title="Return to Homepage, Upload & Tutorial">← Home & Upload</button>
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-title">Match3D Studio</div>
+          <div class="brand-sub" id="studioSubTitle">100% Local • Zero-API 3D Engine</div>
+        </div>
+      </div>
+
+      <div class="scoreboard">
+        <div class="team-pill left">
+          <span class="swatch" id="sbLeftColor"></span>
+          <span id="sbLeftName">RMA</span>
+        </div>
+        <div class="clock-box">
+          <span id="sbClock">00:00</span>
+          <span class="clock-sub" id="sbHalf">1ST HALF</span>
+        </div>
+        <div class="team-pill right">
+          <span id="sbRightName">LIV</span>
+          <span class="swatch" id="sbRightColor"></span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <select id="bundleSelect" class="ctrl-select" title="Switch reconstructed 3D match"></select>
+        <button id="btnGoTacticalStudio" class="btn btn-accent">🎯 Zone Indifendibili</button>
+        <button id="btnStats" class="btn btn-secondary">📊 Player Stats</button>
+        <button id="btnQuickUpload" class="btn btn-primary">＋ New Video</button>
+      </div>
+    </header>
+
+    <!-- Left Dock: Visual Points (Cameras) & 22-Player POV Selector -->
+    <aside class="left-dock glass" id="leftDock">
+      <div class="dock-section">
+        <div class="section-hdr">
+          <span>🎥 Visual Point / Camera</span>
+          <span class="badge" id="activeCamBadge">ORBIT</span>
+        </div>
+        <div class="cam-grid" id="camGrid">
+          <button class="cam-btn active" data-cam="orbit">🌐 Free Orbit</button>
+          <button class="cam-btn" data-cam="fly">✈️ Free Fly (WASD)</button>
+          <button class="cam-btn" data-cam="broadcast">📺 Broadcast</button>
+          <button class="cam-btn" data-cam="ball">⚽ Ball Cam</button>
+          <button class="cam-btn" data-cam="spider">🕷️ Spidercam</button>
+          <button class="cam-btn" data-cam="topdown">🗺️ Bird's-Eye 2D</button>
+          <button class="cam-btn" data-cam="goal_left">🥅 Behind Goal L</button>
+          <button class="cam-btn" data-cam="goal_right">🥅 Behind Goal R</button>
+          <button class="cam-btn" data-cam="corner_tl">🚩 Corner Flag</button>
+          <button class="cam-btn" data-cam="manager_l">👔 Bench L POV</button>
+          <button class="cam-btn" data-cam="manager_r">👔 Bench R POV</button>
+          <button class="cam-btn" data-cam="referee">🟦 Referee POV</button>
+        </div>
+
+        <div class="tripod-bar">
+          <button class="btn btn-accent full-w" id="btnTripodMode">📍 Place Tripod Anywhere (Shift+Click Pitch)</button>
+          <div class="tripod-sliders" id="tripodControls" style="display:none;">
+            <label>Height: <strong id="tripodHVal">3.0m</strong>
+              <input type="range" id="tripodHeight" min="0.5" max="45" step="0.5" value="3.0" />
+            </label>
+            <label class="chk-inline">
+              <input type="checkbox" id="tripodTrackBall" checked /> Auto-Track Ball
+            </label>
+          </div>
+        </div>
+
+        <div class="pov-mode-row" id="povModeRow" style="display:none;">
+          <span id="povPlayerLabel" class="pov-label">Player POV</span>
+          <div class="seg-btns">
+            <button class="seg active" id="btnPovFirst">👁️ Eye POV</button>
+            <button class="seg" id="btnPovThird">🏃 3rd Person</button>
+            <button class="seg" id="btnPovExit">✕</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dock-section">
+        <div class="section-hdr">
+          <span>🧩 3D Overlays</span>
+        </div>
+        <div class="toggle-grid">
+          <label class="toggle-chip"><input type="checkbox" id="chkStadium" checked /> Stadium</label>
+          <label class="toggle-chip"><input type="checkbox" id="chkLabels" checked /> Names</label>
+          <label class="toggle-chip"><input type="checkbox" id="chkBallTrail" checked /> 3D Ball Arc</label>
+          <label class="toggle-chip"><input type="checkbox" id="chkPlayerTrails" /> Run Trails</label>
+          <label class="toggle-chip"><input type="checkbox" id="chkVoronoi" /> Pitch Control</label>
+          <label class="toggle-chip"><input type="checkbox" id="chkOffside" /> Offside Line</label>
+          <label class="toggle-chip"><input type="checkbox" id="chkPassNet" /> Pass Network</label>
+          <label class="toggle-chip"><input type="checkbox" id="chkPipVideo" /> Source Video</label>
+        </div>
+      </div>
+
+      <div class="dock-section roster-section">
+        <div class="section-hdr">
+          <span>👥 Click Player for POV</span>
+          <div class="roster-tabs">
+            <button class="rtab active" data-team="team_left" id="rtabLeft">RMA</button>
+            <button class="rtab" data-team="team_right" id="rtabRight">LIV</button>
+          </div>
+        </div>
+        <div class="roster-list" id="rosterList"></div>
+      </div>
+    </aside>
+
+    <!-- Live Possession / Event Toast -->
+    <div class="hud-banner glass" id="hudBanner" style="display:none;"></div>
+
+    <!-- Fly / Tripod Hint Pill -->
+    <div class="hint-pill glass" id="hintPill">
+      Drag: Orbit • Right-Drag: Pan • Scroll: Zoom • Click Player: Eye POV • Shift+Click Pitch: Place Tripod
+    </div>
+
+    <!-- Optional Synced Source Video PiP (Bottom-Left) -->
+    <div class="pip-box glass" id="pipBox" style="display:none;">
+      <div class="pip-hdr">
+        <span>📹 Synced Source Match Footage</span>
+        <button class="icon-btn" id="btnClosePip">✕</button>
+      </div>
+      <video id="pipVideo" muted playsinline preload="metadata"></video>
+    </div>
+
+    <!-- Interactive 2D Tactical Radar Minimap (Bottom-Right) -->
+    <div class="minimap-box glass" id="minimapBox">
+      <div class="minimap-hdr">
+        <span>2D Tactical Radar</span>
+        <span id="minimapMeta">Ball z=0.1m</span>
+      </div>
+      <canvas id="minimapCanvas" width="294" height="190"></canvas>
+    </div>
+
+    <!-- Bottom Playback & Event Timeline Bar -->
+    <footer class="timeline-bar glass">
+      <div class="play-controls">
+        <button id="btnPlay" class="play-btn" title="Play / Pause (Space)">▶</button>
+        <button id="btnStepBack" class="step-btn" title="-5s">«5s</button>
+        <button id="btnStepFwd" class="step-btn" title="+5s">5s»</button>
+        <select id="speedSelect" class="ctrl-select small">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1.0×</option>
+          <option value="2">2.0×</option>
+          <option value="4">4.0×</option>
+        </select>
+      </div>
+
+      <div class="scrubber-wrap">
+        <div class="event-markers" id="eventMarkers"></div>
+        <input type="range" id="timeSlider" min="0" max="1000" value="0" step="1" />
+        <div class="time-row">
+          <span id="timeCurrent">00:00</span>
+          <span id="liveOwner" class="owner-pill">Ball in play</span>
+          <span id="timeTotal">00:00</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Modal: Player Statistics & Tactical Summary -->
+  <div class="modal-backdrop" id="statsModal" style="display:none;">
+    <div class="modal modal-wide glass">
+      <div class="modal-hdr">
+        <div>
+          <h2 id="statsModalTitle">Match Analytics & Per-Player Statistics</h2>
+          <p class="modal-sub">Extracted automatically via local FIFA-calibrated metric tracking (click any player row to jump to their 3D Eye POV).</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <a id="btnDownloadCsvModal" class="btn btn-secondary" href="#" download>📥 Download CSV</a>
+          <button class="icon-btn" id="btnCloseStats">✕</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="team-kpi-row" id="teamKpiRow"></div>
+        <div class="table-wrap">
+          <table class="stats-table" id="statsTable">
+            <thead>
+              <tr>
+                <th data-sort="team_short">Team</th>
+                <th data-sort="num">#</th>
+                <th data-sort="name">Player</th>
+                <th data-sort="role">Role</th>
+                <th data-sort="observed_pct">Tracked %</th>
+                <th data-sort="distance_observed_m">Dist (m)</th>
+                <th data-sort="pace_m_per_min">Pace (m/m)</th>
+                <th data-sort="max_speed_kmh">Top km/h</th>
+                <th data-sort="sprints">Sprints</th>
+                <th data-sort="touches">Touches</th>
+                <th data-sort="passes_completed">Passes</th>
+                <th data-sort="pass_accuracy_pct">Pass %</th>
+                <th data-sort="progressive_passes">Prog</th>
+                <th data-sort="carries">Carries</th>
+                <th data-sort="recoveries">Recov</th>
+                <th data-sort="shots">Shots</th>
+                <th data-sort="saves">Saves</th>
+              </tr>
+            </thead>
+            <tbody id="statsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       VIEW 3: TACTICAL SCOUTING & 'ZONE INDIFENDIBILI' HUB
+       ============================================================ -->
+  <div id="tacticalView" class="home-view tactical-view" style="display:none;">
+    <nav class="home-nav">
+      <div class="brand">
+        <button id="btnTacBackHome" class="btn btn-secondary btn-home-back">← Home</button>
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-title">Zone Indifendibili & Tactical Scouting</div>
+          <div class="brand-sub">100% Locale • Zero API • Database Moduli Difensivi, Spazi di Rifinitura & Batch Resumable</div>
+        </div>
+      </div>
+      <div class="home-nav-links">
+        <button id="btnTacGoStudio" class="btn btn-primary">🏟️ 3D Studio</button>
+      </div>
+    </nav>
+
+    <main class="home-container tac-container">
+      <!-- Live Knowledge Base KPI Strip -->
+      <div class="tac-kpi-row" id="tacKpiRow"></div>
+
+      <!-- 3 Tactical Mode Sub-Tabs -->
+      <div class="tac-subtabs">
+        <button class="tac-subtab active" data-tab="playbook">🧩 Playbook Moduli (4-4-2, 5-4-1, 4-3-3...)</button>
+        <button class="tac-subtab" data-tab="scout">🔍 Scouting Nuovo Avversario</button>
+        <button class="tac-subtab" data-tab="batch">📚 Database & Batch Resumable</button>
+      </div>
+
+      <!-- SUB-TAB 1: PLAYBOOK MODULI -->
+      <section id="tacPanelPlaybook" class="tac-panel">
+        <div class="pb-layout">
+          <aside class="pb-sidebar card-panel">
+            <div class="pb-side-hdr">
+              <h3>Moduli nel Database</h3>
+              <p class="panel-sub">Seleziona una struttura difensiva per vedere dove si aprono gli spazi indifendibili.</p>
+            </div>
+            <div id="tacFormationList" class="form-list"></div>
+          </aside>
+
+          <div class="pb-main">
+            <div class="card-panel pb-canvas-card">
+              <div class="panel-header" style="margin-bottom:12px;">
+                <div>
+                  <h2 id="pbTitle">Seleziona un modulo difensivo</h2>
+                  <p id="pbMeta" class="panel-sub">Heatmap termica di indifendibilità (dilemma difensivo + rotture empiriche dai tuoi video).</p>
+                </div>
+                <div class="pb-filters">
+                  <select id="pbBlockFilter" class="ctrl-select">
+                    <option value="ALL">Tutti i Blocchi</option>
+                    <option value="Blocco Basso">Blocco Basso</option>
+                    <option value="Blocco Medio">Blocco Medio</option>
+                    <option value="Pressing Alto">Pressing Alto</option>
+                  </select>
+                  <select id="pbGridMode" class="ctrl-select">
+                    <option value="abs">Campo Assoluto (105×68m)</option>
+                    <option value="rel">Normalizzato al Blocco</option>
+                  </select>
+                </div>
+              </div>
+              <div class="pitch-canvas-wrap">
+                <canvas id="pbPitchCanvas" width="840" height="540"></canvas>
+              </div>
+              <div class="pitch-legend">
+                <span><i class="lg-dot red"></i> Blocco Difensivo Medio</span>
+                <span><i class="lg-dot heat"></i> Zone Indifendibili (Dilemma 2v1 + Spazio Libero)</span>
+                <span><i class="lg-dot cyan"></i> Vettori di Rottura Empirici dal DB</span>
+              </div>
+            </div>
+
+            <div class="pb-bottom-grid">
+              <div class="card-panel">
+                <h3>🔥 Classifica Zone Indifendibili</h3>
+                <p class="panel-sub">Combinazione di dilemma difensivo geometrico e rotture osservate nei video.</p>
+                <div id="pbZonesList" class="zones-list"></div>
+              </div>
+              <div class="card-panel">
+                <h3>⚔️ Come le Squadre Attaccano Questo Modulo</h3>
+                <p class="panel-sub">Strutture offensive e pattern di attacco più efficaci estratti dal database.</p>
+                <div id="pbBlueprintsList" class="bp-list"></div>
+              </div>
+            </div>
+
+            <div class="card-panel" style="margin-top:16px;">
+              <h3>🎬 Episodi Reali dal Database (clicca per lavagna tattica + clip video)</h3>
+              <div id="pbEpisodesList" class="ep-grid"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SUB-TAB 2: SCOUTING NUOVO AVVERSARIO -->
+      <section id="tacPanelScout" class="tac-panel" style="display:none;">
+        <div class="card-panel">
+          <div class="panel-header">
+            <div>
+              <h2>🔍 Analizza un Nuovo Avversario contro il tuo Database</h2>
+              <p class="panel-sub">Carica una partita dell'avversario: riconosciamo i loro moduli difensivi, calcoliamo i loro spazi indifendibili e abbiniamo i pattern vincenti del tuo DB.</p>
+            </div>
+            <div class="source-tabs">
+              <button class="stab active" id="tabScoutLocal">📁 Video Locale su Disco</button>
+              <button class="stab" id="tabScoutUpload">⬆️ Carica Video</button>
+            </div>
+          </div>
+
+          <div class="upload-grid">
+            <div class="upload-col">
+              <div id="panelScoutLocal">
+                <div class="form-group">
+                  <label>Video nel Workspace</label>
+                  <select id="scoutLocalSelect" class="ctrl-select full-w"></select>
+                </div>
+                <div class="form-group" style="margin-top:10px;">
+                  <label>Oppure incolla il percorso locale di una partita sul tuo Mac</label>
+                  <input type="text" id="scoutCustomPath" class="ctrl-input" placeholder="/Users/.../partite/avversario.mp4" />
+                </div>
+              </div>
+              <div id="panelScoutUpload" style="display:none;">
+                <div id="scoutDropZone" class="dropzone" style="padding:26px;">
+                  <input type="file" id="scoutFileInput" accept="video/*,.mp4,.webm,.mkv,.mov,.avi" hidden />
+                  <div class="dz-icon">🎯</div>
+                  <div class="dz-title" id="scoutFileLabel">Trascina qui il video dell'avversario o clicca per scegliere</div>
+                  <div class="dz-formats">Tactical Cam o normale regia TV broadcast (stacchi e replay filtrati automaticamente)</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="config-col">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Frequenza Frame (FPS)</label>
+                  <select id="scoutFpsSelect" class="ctrl-select full-w"></select>
+                </div>
+                <div class="form-group">
+                  <label>Precisione Modello & Tracking</label>
+                  <select id="scoutQualitySelect" class="ctrl-select full-w"></select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Preset Squadre (opzionale)</label>
+                  <select id="scoutPresetSelect" class="ctrl-select full-w">
+                    <option value="auto" selected>Auto-Detect dai colori maglia + pantaloncini</option>
+                    <option value="mci_tot_2022">Man City vs Tottenham 2022</option>
+                    <option value="ucl_2022">Liverpool vs Real Madrid UCL 2022</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Nome Squadra Sinistra (1° T)</label>
+                  <input type="text" id="scoutTeamLeft" class="ctrl-input" placeholder="Es. Inter / Casa" />
+                </div>
+                <div class="form-group">
+                  <label>Nome Squadra Destra (1° T)</label>
+                  <input type="text" id="scoutTeamRight" class="ctrl-input" placeholder="Es. Avversario / Ospite" />
+                </div>
+              </div>
+              <label class="chk-inline" style="margin:6px 0 10px;">
+                <input type="checkbox" id="scoutSaveToDb" checked /> Salva automaticamente questa partita anche nel Database Tattico
+              </label>
+              <button id="btnStartScout" class="btn btn-accent btn-lg full-w">🎯 Trova Zone Indifendibili dell'Avversario</button>
+            </div>
+          </div>
+
+          <div id="scoutProgressCard" class="pipeline-progress" style="display:none;margin-top:16px;">
+            <div class="pp-header">
+              <strong>Scouting Tattico in corso...</strong>
+              <strong id="spPct" class="hp-pct">0%</strong>
+            </div>
+            <div class="prog-track big"><div class="prog-fill" id="spFill"></div></div>
+            <div id="spMsg" class="prog-msg">Inizializzazione...</div>
+          </div>
+        </div>
+
+        <!-- Opponent Scouting Dossier Results -->
+        <div id="scoutResultsWrap" style="display:none;margin-top:18px;">
+          <div class="card-panel">
+            <div class="panel-header">
+              <div id="scoutDnaHeader"></div>
+              <div id="scoutTeamTabs" class="source-tabs"></div>
+            </div>
+            <div class="pitch-canvas-wrap">
+              <canvas id="scoutPitchCanvas" width="840" height="540"></canvas>
+            </div>
+            <div class="pb-bottom-grid" style="margin-top:16px;">
+              <div>
+                <h3>🛡️ Strutture Difensive & Spazi Indifendibili Rilevati</h3>
+                <div id="scoutStructuresList" class="zones-list"></div>
+              </div>
+              <div>
+                <h3>⚔️ Piano d'Attacco Consigliato (dal tuo Database)</h3>
+                <div id="scoutBlueprintsList" class="bp-list"></div>
+              </div>
+            </div>
+            <div class="pb-bottom-grid" style="margin-top:18px;">
+              <div>
+                <h3>📹 Rotture Concesse dall'Avversario in Questo Video</h3>
+                <div id="scoutOppClips" class="ep-grid single-col"></div>
+              </div>
+              <div>
+                <h3>📚 Esempi Vincenti dal tuo Database contro lo Stesso Modulo</h3>
+                <div id="scoutDbClips" class="ep-grid single-col"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SUB-TAB 3: DATABASE & BATCH RESUMABLE -->
+      <section id="tacPanelBatch" class="tac-panel" style="display:none;">
+        <div class="card-panel">
+          <div class="panel-header">
+            <div>
+              <h2>📚 Indicizzazione Batch Resumable del Database Partite</h2>
+              <p class="panel-sub">Salva su SQLite dopo <strong>ogni singola partita</strong> e memorizza l'indice esatto: puoi fare test su 1–5 partite ad altissima precisione prima di lanciare tutte le 1.500.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span id="tacHardwareBadge" class="hw-badge">⚡ Rilevamento Hardware...</span>
+              <button id="btnIngestBundles" class="btn btn-secondary">⚡ Importa Bundle 3D (&lt;1s)</button>
+            </div>
+          </div>
+
+          <div class="batch-form-grid">
+            <div class="form-group">
+              <label>Cartella del Database Partite (HDD Windows / Mac o singolo file video)</label>
+              <div style="display:flex;gap:8px;">
+                <input type="text" id="batchFolderPath" class="ctrl-input" value="" placeholder="Es. E:\Partite oppure /Volumes/HardDisk/Partite" />
+                <button id="btnPreviewFolder" class="btn btn-secondary" style="white-space:nowrap;">👁️ Anteprima</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label>Precisione Modello AI & Tracking Campo</label>
+              <select id="batchQualitySelect" class="ctrl-select full-w"></select>
+            </div>
+          </div>
+
+          <div class="batch-form-grid" style="margin-top:10px;">
+            <div class="form-group">
+              <label>Campionamento Temporale (FPS — fino a 5.0 fps Ultra)</label>
+              <select id="batchFpsSelect" class="ctrl-select full-w"></select>
+            </div>
+            <div class="form-group">
+              <label>Quantità Partite da Analizzare (vuoto = tutte • ottimo per test prima di 1.500)</label>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <input type="number" id="batchMaxMatches" class="ctrl-input" min="1" max="5000" placeholder="Tutte" style="width:92px;" />
+                <button type="button" class="limit-chip" data-limit="1">Test 1</button>
+                <button type="button" class="limit-chip" data-limit="3">Test 3</button>
+                <button type="button" class="limit-chip" data-limit="5">Test 5</button>
+                <button type="button" class="limit-chip" data-limit="10">10</button>
+                <button type="button" class="limit-chip" data-limit="50">50</button>
+                <button type="button" class="limit-chip active" data-limit="">Tutte</button>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:10px;">
+            <label class="chk-inline"><input type="checkbox" id="batchRecursive" /> Scansiona anche sottocartelle</label>
+            <div style="display:flex;gap:10px;">
+              <button id="btnPauseBatch" class="btn btn-secondary" style="display:none;">⏸️ Pausa Sicura (salva stato)</button>
+              <button id="btnStartBatch" class="btn btn-primary">🚀 Avvia / Riprendi Indicizzazione Batch</button>
+            </div>
+          </div>
+          <div id="batchFolderPreview" class="folder-preview" style="display:none;"></div>
+
+          <div id="batchProgressCard" class="pipeline-progress" style="display:none;margin-top:14px;">
+            <div class="pp-header">
+              <strong id="bpTitle">Batch in corso...</strong>
+              <strong id="bpPct" class="hp-pct">0%</strong>
+            </div>
+            <div class="prog-track big"><div class="prog-fill" id="bpFill"></div></div>
+            <div style="margin-top:6px;font-size:11px;color:#94a3b8;">Avanzamento partita corrente:</div>
+            <div class="prog-track" style="height:6px;margin-top:3px;"><div class="prog-fill" id="bpMatchFill" style="background:#38bdf8;"></div></div>
+            <div id="bpMsg" class="prog-msg" style="margin-top:6px;">Inizializzazione...</div>
+          </div>
+        </div>
+
+        <div class="card-panel" style="margin-top:16px;">
+          <h3>🔖 Sessioni Batch & Cursori di Ripresa</h3>
+          <div id="batchCursorsList" class="batch-cursors-list"></div>
+        </div>
+
+        <div class="card-panel" style="margin-top:16px;">
+          <div class="panel-header" style="margin-bottom:10px;">
+            <div>
+              <h3>📋 Partite Salvate nel Database Tattico Locale</h3>
+              <p class="panel-sub" id="matchesCountLabel">Clicca <strong>📋 Lavagna 2D</strong> su qualsiasi partita per aprirla affiancata al video e spostare le pedine in pausa.</p>
+            </div>
+            <input type="text" id="tacMatchSearch" class="ctrl-input" style="max-width:300px;" placeholder="🔍 Cerca tra 1.500+ partite o squadre..." />
+          </div>
+          <div class="table-wrap">
+            <table class="stats-table">
+              <thead>
+                <tr>
+                  <th>Partita</th>
+                  <th>Squadre</th>
+                  <th>FPS</th>
+                  <th>Frame Tattici</th>
+                  <th>Stacchi TV</th>
+                  <th>Tempo</th>
+                  <th>Stato</th>
+                  <th>Lavagna 2D</th>
+                </tr>
+              </thead>
+              <tbody id="indexedMatchesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Episode Tactical Whiteboard + Exact Source Video Clip Player -->
+  <div class="modal-backdrop" id="episodeModal" style="display:none;">
+    <div class="modal modal-wide glass">
+      <div class="modal-hdr">
+        <div>
+          <h2 id="epModalTitle">Episodio Tattico</h2>
+          <p id="epModalSub" class="modal-sub"></p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="btnEpOpenBoard2d" class="btn btn-accent">📋 Apri in Lavagna 2D Interattiva</button>
+          <button class="icon-btn" id="btnCloseEpModal">✕</button>
+        </div>
+      </div>
+      <div class="modal-body ep-modal-grid">
+        <div>
+          <h4 style="margin:0 0 8px;color:#38bdf8;">🗺️ Lavagna Posizionale & Vettore di Rottura</h4>
+          <canvas id="epModalCanvas" width="620" height="400" style="width:100%;border-radius:10px;border:1px solid rgba(148,163,184,0.2);"></canvas>
+        </div>
+        <div>
+          <h4 style="margin:0 0 8px;color:#fde047;">🎬 Clip Video Originale (al secondo esatto)</h4>
+          <video id="epModalVideo" controls playsinline style="width:100%;border-radius:10px;background:#000;max-height:380px;"></video>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       VIEW 4: SYNCED REAL VIDEO + INTERACTIVE 2D TACTICAL BOARD
+       ============================================================ -->
+  <div id="board2dView" class="home-view board2d-view" style="display:none;">
+    <nav class="home-nav">
+      <div class="brand">
+        <button id="btnB2dBackTac" class="btn btn-secondary btn-home-back">← Zone Indifendibili</button>
+        <button id="btnB2dBackHome" class="btn btn-secondary btn-home-back">Home</button>
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-title" id="b2dMatchTitle">Lavagna Tattica 2D & Video Sync</div>
+          <div class="brand-sub" id="b2dFormBadge">Metti in pausa il video per congelare la lavagna, spostare le pedine e disegnare</div>
+        </div>
+      </div>
+      <div class="home-nav-links">
+        <select id="b2dMatchSelect" class="ctrl-select" style="max-width:290px;" title="Cambia partita"></select>
+        <div id="b2dStatusPill" class="b2d-status paused">🟡 IN PAUSA — Trascina le pedine o disegna!</div>
+      </div>
+    </nav>
+
+    <main class="b2d-main">
+      <!-- Coach Whiteboard Toolbar -->
+      <div class="b2d-toolbar card-panel">
+        <div class="b2d-tool-group">
+          <span class="b2d-grp-lbl">STRUMENTI LAVAGNA:</span>
+          <button class="b2d-tool active" data-tool="move" title="Trascina giocatori e pallone sulla lavagna">✋ Sposta Pedine</button>
+          <button class="b2d-tool" data-tool="arrow" title="Freccia passaggio / linea di passaggio">➔ Passaggio</button>
+          <button class="b2d-tool" data-tool="run" title="Freccia tratteggiata corsa senza palla / taglio">⇢ Corsa</button>
+          <button class="b2d-tool" data-tool="zone" title="Evidenzia una zona indifendibile / spazio libero">⬭ Zona</button>
+          <button class="b2d-tool" data-tool="line" title="Linea dritta (compattezza reparto / linea difensiva)">━ Linea</button>
+          <button class="b2d-tool" data-tool="pen" title="Disegno a mano libera">✏️ Penna</button>
+          <button class="b2d-tool" data-tool="text" title="Aggiungi etichetta di testo tattico">T Testo</button>
+        </div>
+
+        <div class="b2d-tool-group">
+          <span class="b2d-grp-lbl">COLORE:</span>
+          <button class="b2d-color active" data-color="#FACC15" style="background:#FACC15;" title="Giallo"></button>
+          <button class="b2d-color" data-color="#38BDF8" style="background:#38BDF8;" title="Ciano"></button>
+          <button class="b2d-color" data-color="#EF4444" style="background:#EF4444;" title="Rosso"></button>
+          <button class="b2d-color" data-color="#34D399" style="background:#34D399;" title="Verde"></button>
+          <button class="b2d-color" data-color="#FFFFFF" style="background:#FFFFFF;" title="Bianco"></button>
+        </div>
+
+        <div class="b2d-tool-group">
+          <span class="b2d-grp-lbl">VISTA:</span>
+          <button class="b2d-layout-btn" data-layout="equal" title="50% Video / 50% Lavagna">50/50</button>
+          <button class="b2d-layout-btn active" data-layout="wide" title="Video compatto / Lavagna 2D grande (Consigliata)">📐 Lavagna Grande</button>
+          <button class="b2d-layout-btn" data-layout="focus" title="Lavagna 2D a tutto schermo">⛶ Solo Lavagna</button>
+        </div>
+
+        <div class="b2d-tool-group">
+          <span class="b2d-grp-lbl">PEDINE:</span>
+          <button class="b2d-size-btn" data-size="S" title="Pedine compatte anti-sovrapposizione">S</button>
+          <button class="b2d-size-btn active" data-size="M" title="Pedine bilanciate Pro">M</button>
+          <button class="b2d-size-btn" data-size="L" title="Pedine grandi per presentazione">L</button>
+        </div>
+
+        <div class="b2d-tool-group">
+          <button id="b2dUndoBtn" class="btn btn-secondary btn-sm">↩ Annulla</button>
+          <button id="b2dResetPawnsBtn" class="btn btn-secondary btn-sm">↺ Ripristina Pedine</button>
+          <button id="b2dClearDrawBtn" class="btn btn-secondary btn-sm">🗑️ Pulisci Disegni</button>
+          <button id="b2dSaveBmBtn" class="btn btn-accent btn-sm">🔖 Salva Situazione</button>
+          <button id="b2dExportPngBtn" class="btn btn-primary btn-sm">📸 Esporta PNG</button>
+        </div>
+      </div>
+
+      <!-- SPLIT-SCREEN: LEFT REAL VIDEO | RIGHT INTERACTIVE 2D TACTICAL BOARD -->
+      <div id="b2dSplitGrid" class="b2d-split-grid layout-wide">
+        <!-- Left Pane: Real Match Video -->
+        <div id="b2dVideoPane" class="card-panel b2d-pane">
+          <div class="b2d-pane-hdr">
+            <span>📹 Video Partita Originale (Sync 1:1)</span>
+            <span class="b2d-hint-mini">Premi <kbd>Spazio</kbd> per Pausa / Play</span>
+          </div>
+          <div class="b2d-video-wrap">
+            <video id="b2dVideo" playsinline preload="auto" crossorigin="anonymous" style="cursor:pointer;" title="Clicca o premi Spazio per Pausa / Play"></video>
+          </div>
+        </div>
+
+        <!-- Right Pane: Interactive 2D FIFA Tactical Board -->
+        <div class="card-panel b2d-pane">
+          <div class="b2d-pane-hdr">
+            <span>📋 Tactical Board 2D Interattiva (105×68m)</span>
+            <div class="b2d-overlay-chks">
+              <label><input type="checkbox" id="b2dChkHeat" checked /> Zone Indifendibili Live</label>
+              <label><input type="checkbox" id="b2dChkCorridors" checked /> 5 Corridoi</label>
+              <label><input type="checkbox" id="b2dChkLines" checked /> Linee Reparto</label>
+              <label><input type="checkbox" id="b2dChkLabels" checked /> Nomi</label>
+            </div>
+          </div>
+          <div class="b2d-canvas-wrap">
+            <canvas id="b2dCanvas" width="1200" height="780"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Unified Synced Playback Transport & Timeline -->
+      <div class="card-panel b2d-transport">
+        <div class="b2d-play-btns">
+          <button id="b2dPlayBtn" class="btn btn-primary">▶ Play</button>
+          <button id="b2dBack5" class="btn btn-secondary btn-sm">« 5s</button>
+          <button id="b2dBackStep" class="btn btn-secondary btn-sm">‹ -0.5s</button>
+          <button id="b2dFwdStep" class="btn btn-secondary btn-sm">+0.5s ›</button>
+          <button id="b2dFwd5" class="btn btn-secondary btn-sm">5s »</button>
+          <select id="b2dSpeed" class="ctrl-select small">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2.0×</option>
+          </select>
+        </div>
+        <div class="b2d-scrubber-wrap">
+          <div id="b2dMarkers" class="b2d-markers"></div>
+          <input type="range" id="b2dSlider" min="0" max="1000" value="0" step="1" />
+          <div class="time-row">
+            <span id="b2dTimeCur">00:00</span>
+            <span style="font-size:11.5px;color:#94a3b8;">Trascinando una pedina in pausa, la heatmap delle Zone Indifendibili si aggiorna in tempo reale (What-If)</span>
+            <span id="b2dTimeTot">00:00</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Tray: Episodes + Saved Coach Situations -->
+      <div class="pb-bottom-grid" style="margin-top:14px;">
+        <div class="card-panel">
+          <h3>⚡ Episodi di Rottura Rilevati (clicca per saltare al momento esatto)</h3>
+          <div id="b2dEpisodesList" class="ep-grid single-col" style="max-height:290px;overflow-y:auto;"></div>
+        </div>
+        <div class="card-panel">
+          <h3>🔖 Situazioni Salvate dall'Allenatore (pedine spostate + disegni)</h3>
+          <div id="b2dBookmarksList" class="ep-grid single-col" style="max-height:290px;overflow-y:auto;"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+# Python & Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# macOS / Windows / IDE junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+
+# Large match videos & split chunks (never push multi-GB footage to Git!)
+*.mp4
+*.webm
+*.mkv
+*.avi
+*.mov
+*.m4v
+*.ts
+chunks/
+uploads/
+
+# Local SQLite databases, match reconstructions, and debug artifacts
+tactical_db/
+reconstructions/
+analysis_*/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Colab self-training datasets & training runs (keep scripts/notebook/guide, ignore generated zips & runs)
+colab_training/ball_dataset/
+colab_training/runs/
+colab_training/*.zip
+colab_training/extracted_dataset/

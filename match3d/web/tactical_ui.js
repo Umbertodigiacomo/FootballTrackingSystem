@@ -1,0 +1,1099 @@
+/**
+ * Match3D Studio — Tactical Intelligence & 'Zone Indifendibili' UI Controller (100% Local, Zero API)
+ * Powers:
+ *   1. Playbook Moduli (4-4-2, 5-4-1, 5-3-2, 4-3-3, etc.) with interactive Undefendable Spaces Canvas Pitch
+ *   2. Scouting Nuovo Avversario (Upload / Local Video -> Opponent Undefendable Spaces + DB Matched Blueprints)
+ *   3. Database & Batch Resumable Indexer (tracks exact match index, saves after every match, pause/resume)
+ */
+
+import { openBoard2DMatch } from '/static/board2d_ui.js';
+
+const PITCH_L = 105.0;
+const PITCH_W = 68.0;
+const GRID_NX = 35;
+const GRID_NY = 22;
+
+const BT_LABELS = {
+  rifinitura_mezzo_spazio: 'Rifinitura tra le Linee',
+  rottura_linea: 'Rottura di Linea',
+  cambio_lato_2v1: 'Cambio Lato 2v1',
+  ingresso_area: 'Ingresso in Area',
+};
+
+const tState = {
+  summary: null,
+  selectedFormation: null,
+  selectedBlockHeight: 'ALL',
+  heatmapMode: 'abs', // 'abs' | 'rel'
+  playbook: null,
+  activeBatchJobId: null,
+  activeScoutJobId: null,
+  batchPollTimer: null,
+  scoutPollTimer: null,
+  scoutDossier: null,
+  scoutSelectedTeam: null,
+  scoutFile: null,
+  scoutSourceMode: 'local', // 'local' | 'upload'
+};
+
+// DOM References
+const tacticalView = document.getElementById('tacticalView');
+const homeView = document.getElementById('homeView');
+const studioView = document.getElementById('studioView');
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function heatColorRGBA(val) {
+  // Thermal palette: transparent dark -> emerald -> amber -> crimson/gold peak
+  const v = Math.max(0, Math.min(1, val));
+  if (v < 0.14) return `rgba(0,0,0,0)`;
+  const t = (v - 0.14) / 0.86;
+  let r, g, b, a;
+  if (t < 0.45) {
+    const u = t / 0.45;
+    r = Math.round(250 * u);
+    g = Math.round(180 + 40 * u);
+    b = Math.round(60 * (1 - u));
+    a = 0.18 + 0.34 * u;
+  } else if (t < 0.8) {
+    const u = (t - 0.45) / 0.35;
+    r = Math.round(250);
+    g = Math.round(220 - 140 * u);
+    b = Math.round(20 * (1 - u));
+    a = 0.52 + 0.25 * u;
+  } else {
+    const u = (t - 0.8) / 0.2;
+    r = 255;
+    g = Math.round(80 - 55 * u);
+    b = Math.round(45 + 65 * u);
+    a = 0.77 + 0.15 * u;
+  }
+  return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+}
+
+/**
+ * Render an interactive FIFA 105x68m Positional Pitch with:
+ *   - Mowed turf stripes & Guardiola 5 Vertical Corridors (FL | HSL | C | HSR | FR)
+ *   - Thermal Undefendable Spaces Heatmap U(x, y)
+ *   - Average Defensive Block Shape & Dashed Defensive/Midfield/Front Lines
+ *   - Empirical Attacking Breakthrough Vectors (origin -> target)
+ */
+export function drawUndefendablePitch(canvas, opts = {}) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+  const padL = 34, padR = 34, padT = 26, padB = 26;
+  const pw = W - padL - padR;
+  const ph = H - padT - padB;
+
+  const toX = (xm) => padL + (xm / PITCH_L) * pw;
+  const toY = (ym) => padT + (ym / PITCH_W) * ph;
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#09111d';
+  ctx.fillRect(0, 0, W, H);
+
+  // 1. Mowed pitch stripes
+  const nStripes = 18;
+  const sw = pw / nStripes;
+  for (let i = 0; i < nStripes; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#153b25' : '#123320';
+    ctx.fillRect(padL + i * sw, padT, sw + 0.5, ph);
+  }
+
+  // 2. Thermal Undefendable Heatmap Overlay
+  const grid = opts.grid;
+  if (grid && grid.length > 0 && grid[0].length > 0) {
+    const ny = grid.length;
+    const nx = grid[0].length;
+    // Soft upscale via offscreen canvas for silky smooth heatmap
+    const off = document.createElement('canvas');
+    off.width = nx;
+    off.height = ny;
+    const octx = off.getContext('2d');
+    let maxV = 0.01;
+    for (let r = 0; r < ny; r++) {
+      for (let c = 0; c < nx; c++) {
+        if (grid[r][c] > maxV) maxV = grid[r][c];
+      }
+    }
+    const norm = Math.max(0.42, maxV);
+    for (let r = 0; r < ny; r++) {
+      for (let c = 0; c < nx; c++) {
+        const nv = grid[r][c] / norm;
+        octx.fillStyle = heatColorRGBA(nv);
+        octx.fillRect(c, r, 1, 1);
+      }
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.filter = 'blur(7px)';
+    ctx.drawImage(off, padL, padT, pw, ph);
+    ctx.restore();
+  }
+
+  // 3. Guardiola / Bretones 5 Vertical Positional Corridors (dashed reference lines)
+  const lanesY = [13.84, 24.84, 43.16, 54.16];
+  const laneLabels = [
+    { y: 6.9, txt: 'FL' },
+    { y: 19.3, txt: 'HSL (Mezzo Spazio SX)' },
+    { y: 34.0, txt: 'CENTRO' },
+    { y: 48.7, txt: 'HSR (Mezzo Spazio DX)' },
+    { y: 61.1, txt: 'FR' },
+  ];
+  ctx.save();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+  ctx.setLineDash([5, 5]);
+  ctx.lineWidth = 1;
+  for (const ly of lanesY) {
+    ctx.beginPath();
+    ctx.moveTo(padL, toY(ly));
+    ctx.lineTo(padL + pw, toY(ly));
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.font = '600 10px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+  for (const ll of laneLabels) {
+    ctx.fillText(ll.txt, padL + 8, toY(ll.y) + 3);
+  }
+  ctx.restore();
+
+  // 4. FIFA Pitch Markings
+  ctx.save();
+  ctx.strokeStyle = 'rgba(241, 245, 249, 0.82)';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(padL, padT, pw, ph);
+  // Halfway line & circle
+  ctx.beginPath();
+  ctx.moveTo(toX(52.5), padT);
+  ctx.lineTo(toX(52.5), padT + ph);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(toX(52.5), toY(34), (9.15 / PITCH_L) * pw, 0, Math.PI * 2);
+  ctx.stroke();
+  // Penalty areas & 6-yard boxes
+  const paY1 = toY(34 - 20.16), paH = (40.32 / PITCH_W) * ph, paW = (16.5 / PITCH_L) * pw;
+  const gaY1 = toY(34 - 9.16), gaH = (18.32 / PITCH_W) * ph, gaW = (5.5 / PITCH_L) * pw;
+  ctx.strokeRect(padL, paY1, paW, paH);
+  ctx.strokeRect(padL + pw - paW, paY1, paW, paH);
+  ctx.strokeRect(padL, gaY1, gaW, gaH);
+  ctx.strokeRect(padL + pw - gaW, gaY1, gaW, gaH);
+  // Goals
+  const gY1 = toY(34 - 3.66), gH = (7.32 / PITCH_W) * ph;
+  ctx.strokeRect(padL - 8, gY1, 8, gH);
+  ctx.strokeRect(padL + pw, gY1, 8, gH);
+  ctx.restore();
+
+  // Direction Banner at top
+  ctx.save();
+  ctx.font = '700 11px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('ATTACCO  ➔  verso porta destra (x = 105m)', padL, 16);
+  ctx.fillStyle = '#fca5a5';
+  ctx.textAlign = 'right';
+  ctx.fillText('BLOCCO DIFENSIVO (difende porta destra)', padL + pw, 16);
+  ctx.restore();
+
+  // 5. Defensive & Midfield Horizontal Line Guides (when metrics provided)
+  if (opts.metrics) {
+    const drawVLine = (xm, col, lbl, yOffset = 15) => {
+      if (!xm) return;
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(toX(xm), padT);
+      ctx.lineTo(toX(xm), padT + ph);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = col;
+      ctx.font = '700 10px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(lbl, toX(xm), padT + ph + yOffset);
+      ctx.restore();
+    };
+    drawVLine(opts.metrics.frontline_x, 'rgba(251, 191, 36, 0.85)', `1ª Linea (${opts.metrics.frontline_x}m)`, 16);
+    drawVLine(opts.metrics.midline_x, 'rgba(251, 146, 60, 0.90)', `Centrocampo (${opts.metrics.midline_x}m)`, -6);
+    drawVLine(opts.metrics.backline_x, 'rgba(248, 113, 113, 0.95)', `Difesa (${opts.metrics.backline_x}m)`, 16);
+  }
+
+  // 6. Attacking Breakthrough Vectors (Blueprints or Snapshot Arrow)
+  const vectors = opts.vectors || [];
+  for (const vec of vectors) {
+    const x1 = toX(vec.x1), y1 = toY(vec.y1);
+    const x2 = toX(vec.x2), y2 = toY(vec.y2);
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    ctx.save();
+    ctx.strokeStyle = vec.color || '#38bdf8';
+    ctx.fillStyle = vec.color || '#38bdf8';
+    ctx.lineWidth = vec.width || 2.8;
+    ctx.shadowColor = 'rgba(56, 189, 248, 0.55)';
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    // Arrowhead
+    const hl = 10;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - hl * Math.cos(ang - 0.42), y2 - hl * Math.sin(ang - 0.42));
+    ctx.lineTo(x2 - hl * Math.cos(ang + 0.42), y2 - hl * Math.sin(ang + 0.42));
+    ctx.closePath();
+    ctx.fill();
+    // Target pulse ring
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x2, y2, 7.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 7. Average Defensive Shape (Red dots) & Optional Attacking Players (Sky-Blue dots)
+  const drawPlayers = (pts, fill, stroke, radius = 7.5) => {
+    if (!pts || !pts.length) return;
+    ctx.save();
+    for (const p of pts) {
+      const px = toX(p[0]), py = toY(p[1]);
+      ctx.beginPath();
+      ctx.arc(px, py, radius, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+  drawPlayers(opts.defPts, '#ef4444', '#ffffff', 7.5);
+  drawPlayers(opts.attPts, '#38bdf8', '#0f172a', 7.0);
+}
+
+// =========================================================================
+// NAVIGATION & VIEW SWITCHING
+// =========================================================================
+export function showTacticalView(subTab = 'playbook') {
+  document.body.classList.remove('mode-studio');
+  document.body.classList.add('mode-home');
+  if (homeView) homeView.style.display = 'none';
+  if (studioView) studioView.style.display = 'none';
+  if (tacticalView) tacticalView.style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  switchTacticalSubTab(subTab);
+  refreshTacticalSummary();
+}
+
+function switchTacticalSubTab(tab) {
+  document.querySelectorAll('.tac-subtab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tab);
+  });
+  document.getElementById('tacPanelPlaybook').style.display = tab === 'playbook' ? 'block' : 'none';
+  document.getElementById('tacPanelScout').style.display = tab === 'scout' ? 'block' : 'none';
+  document.getElementById('tacPanelBatch').style.display = tab === 'batch' ? 'block' : 'none';
+}
+
+// =========================================================================
+// SUMMARY & PLAYBOOK RENDERING
+// =========================================================================
+export async function refreshTacticalSummary() {
+  try {
+    const res = await fetch('/api/tactical/summary');
+    const data = await res.json();
+    tState.summary = data;
+    populateFpsSelects(data.fps_presets || []);
+    populateQualitySelects(data.quality_presets || []);
+    const folderInput = document.getElementById('batchFolderPath');
+    if (folderInput && !folderInput.value.trim() && data.default_videos_dir) {
+      folderInput.value = data.default_videos_dir;
+    }
+    const hwBadge = document.getElementById('tacHardwareBadge');
+    if (hwBadge && data.hardware) {
+      hwBadge.textContent = `⚡ ${data.hardware.label}`;
+    }
+    renderKpis(data);
+    renderStructureList(data.structures || []);
+    renderBatchHistory(data.batches || [], data.matches || []);
+
+    // Populate scout local video dropdown
+    const vRes = await fetch('/api/videos');
+    const vids = await vRes.json();
+    const sel = document.getElementById('scoutLocalSelect');
+    if (sel && vids.length) {
+      sel.innerHTML = vids.map((v) => `<option value="${v.path}">${v.rel} (${v.size_mb} MB)</option>`).join('');
+    }
+
+    // Auto-select 4-4-2 or top structure if none selected yet
+    if (!tState.selectedFormation && data.structures && data.structures.length) {
+      const has442 = data.structures.find((s) => s.def_formation === '4-4-2');
+      tState.selectedFormation = has442 ? '4-4-2' : data.structures[0].def_formation;
+      tState.selectedBlockHeight = 'ALL';
+      await loadPlaybook(tState.selectedFormation, tState.selectedBlockHeight);
+    } else if (tState.selectedFormation) {
+      await loadPlaybook(tState.selectedFormation, tState.selectedBlockHeight);
+    }
+  } catch (err) {
+    console.error('Tactical summary error:', err);
+  }
+}
+
+function populateFpsSelects(presets) {
+  if (!presets.length) return;
+  const html = presets
+    .map((p) => `<option value="${p.fps}" ${p.fps === 2.0 ? 'selected' : ''}>${p.label}</option>`)
+    .join('');
+  for (const id of ['batchFpsSelect', 'scoutFpsSelect']) {
+    const el = document.getElementById(id);
+    if (el && el.options.length === 0) el.innerHTML = html;
+  }
+}
+
+function populateQualitySelects(presets) {
+  if (!presets.length) return;
+  const bSel = document.getElementById('batchQualitySelect');
+  if (bSel && bSel.options.length === 0) {
+    bSel.innerHTML = presets
+      .map((p) => `<option value="${p.id}" ${p.id === 'high' ? 'selected' : ''}>${p.label}</option>`)
+      .join('');
+  }
+  const sSel = document.getElementById('scoutQualitySelect');
+  if (sSel && sSel.options.length === 0) {
+    sSel.innerHTML = presets
+      .map((p) => `<option value="${p.id}" ${p.id === 'ultra' ? 'selected' : ''}>${p.label}</option>`)
+      .join('');
+  }
+}
+
+function renderKpis(data) {
+  const el = document.getElementById('tacKpiRow');
+  if (!el) return;
+  el.innerHTML = `
+    <div class="tac-kpi"><div class="tk-val">${data.n_matches}</div><div class="tk-lbl">Partite Indicizzate</div></div>
+    <div class="tac-kpi"><div class="tk-val">${data.n_tactical_frames.toLocaleString()}</div><div class="tk-lbl">Frame Tattici Validi</div></div>
+    <div class="tac-kpi"><div class="tk-val">${data.n_structures}</div><div class="tk-lbl">Strutture Difensive</div></div>
+    <div class="tac-kpi"><div class="tk-val">${data.n_episodes}</div><div class="tk-lbl">Episodi di Rottura Salvati</div></div>
+    <div class="tac-kpi"><div class="tk-val">${data.total_minutes_indexed} min</div><div class="tk-lbl">Minuti Analizzati nel DB</div></div>
+  `;
+}
+
+function renderStructureList(structures) {
+  const list = document.getElementById('tacFormationList');
+  if (!list) return;
+  if (!structures.length) {
+    list.innerHTML = `<div class="empty-note">Database vuoto. Vai su <strong>Database & Batch</strong> e clicca <em>Importa Bundle 3D Esistenti</em> oppure indicizza una cartella di partite.</div>`;
+    return;
+  }
+  // Group by formation
+  const byForm = {};
+  for (const s of structures) {
+    if (!byForm[s.def_formation]) {
+      byForm[s.def_formation] = { form: s.def_formation, frames: 0, episodes: 0, matches: 0 };
+    }
+    byForm[s.def_formation].frames += s.total_frames;
+    byForm[s.def_formation].episodes += s.n_episodes;
+    byForm[s.def_formation].matches = Math.max(byForm[s.def_formation].matches, s.n_matches);
+  }
+  const sorted = Object.values(byForm).sort((a, b) => b.frames - a.frames);
+  list.innerHTML = sorted
+    .map(
+      (f) => `
+      <button class="form-card ${f.form === tState.selectedFormation ? 'active' : ''}" data-form="${f.form}">
+        <div class="fc-top">
+          <span class="fc-name">${f.form}</span>
+          <span class="fc-ep-badge">${f.episodes} episodi</span>
+        </div>
+        <div class="fc-meta">${f.frames} frame • ${f.matches} partite</div>
+      </button>
+    `
+    )
+    .join('');
+
+  list.querySelectorAll('.form-card').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tState.selectedFormation = btn.dataset.form;
+      list.querySelectorAll('.form-card').forEach((x) => x.classList.toggle('active', x === btn));
+      loadPlaybook(tState.selectedFormation, tState.selectedBlockHeight);
+    });
+  });
+}
+
+async function loadPlaybook(formation, blockHeight = 'ALL') {
+  if (!formation) return;
+  const res = await fetch(`/api/tactical/playbook/${encodeURIComponent(formation)}?block_height=${encodeURIComponent(blockHeight)}`);
+  const pb = await res.json();
+  tState.playbook = pb;
+
+  const titleEl = document.getElementById('pbTitle');
+  const metaEl = document.getElementById('pbMeta');
+  const canvas = document.getElementById('pbPitchCanvas');
+  const zonesEl = document.getElementById('pbZonesList');
+  const bpEl = document.getElementById('pbBlueprintsList');
+  const epEl = document.getElementById('pbEpisodesList');
+
+  if (!pb.found) {
+    titleEl.textContent = `${formation} (${blockHeight})`;
+    metaEl.textContent = 'Nessun frame trovato per questa combinazione di modulo e altezza blocco. Prova "Tutti i Blocchi".';
+    drawUndefendablePitch(canvas, {});
+    zonesEl.innerHTML = '';
+    bpEl.innerHTML = '';
+    epEl.innerHTML = '';
+    return;
+  }
+
+  titleEl.textContent = `Struttura Difensiva ${pb.def_formation} — ${pb.block_height === 'ALL' ? 'Tutti i Blocchi' : pb.block_height}`;
+  metaEl.textContent = `${pb.total_frames} frame da ${pb.n_matches} partite • Linea Difesa ${pb.metrics.backline_x}m • Gap Difesa-Centrocampo ${pb.metrics.gap_def_mid}m • Ampiezza ${pb.metrics.block_width}m`;
+
+  const topVectors = (pb.attack_blueprints || []).slice(0, 4).map((b) => ({
+    x1: b.avg_vector.x1,
+    y1: b.avg_vector.y1,
+    x2: b.avg_vector.x2,
+    y2: b.avg_vector.y2,
+    color: '#38bdf8',
+  }));
+
+  drawUndefendablePitch(canvas, {
+    grid: tState.heatmapMode === 'rel' ? pb.rel_undefendable_grid : pb.undefendable_grid,
+    metrics: tState.heatmapMode === 'abs' ? pb.metrics : null,
+    defPts: tState.heatmapMode === 'abs' ? pb.avg_def_shape : [],
+    vectors: tState.heatmapMode === 'abs' ? topVectors : [],
+  });
+
+  // Ranked Undefendable Zones
+  zonesEl.innerHTML = (pb.ranked_zones || [])
+    .slice(0, 6)
+    .map(
+      (z, idx) => `
+      <div class="zone-bar-item">
+        <div class="zb-top">
+          <span><strong>#${idx + 1}</strong> ${z.zone_name}</span>
+          <span class="zb-score">${z.undefendability_index} / 100</span>
+        </div>
+        <div class="zb-track"><div class="zb-fill" style="width:${Math.min(100, z.undefendability_index)}%"></div></div>
+        <div class="zb-sub">Dilemma geometrico ${(z.geometric_score * 100).toFixed(0)}% • ${z.empirical_episodes} rotture empiriche (${z.empirical_pct}%)</div>
+      </div>
+    `
+    )
+    .join('');
+
+  // Empirical Attacking Blueprints
+  bpEl.innerHTML = (pb.attack_blueprints || []).length
+    ? pb.attack_blueprints
+        .slice(0, 6)
+        .map(
+          (b) => `
+        <div class="bp-card">
+          <div class="bp-top">
+            <span class="bp-pill">${b.att_formation}</span>
+            <span class="bp-type">${BT_LABELS[b.breakthrough_type] || b.breakthrough_type}</span>
+            <span class="bp-cnt">${b.count}×</span>
+          </div>
+          <div class="bp-zone">🎯 Target: <strong>${b.zone_name}</strong> • Severità ${(b.avg_severity * 100).toFixed(0)}%</div>
+        </div>
+      `
+        )
+        .join('')
+    : '<div class="empty-note">Nessun pattern empirico registrato ancora per questo filtro.</div>';
+
+  // Clickable Episodes List
+  renderEpisodeCards(epEl, pb.episodes || []);
+}
+
+function renderEpisodeCards(container, episodes) {
+  if (!episodes.length) {
+    container.innerHTML = '<div class="empty-note">Nessuna clip di rottura tattica salvata per questo filtro.</div>';
+    return;
+  }
+  container.innerHTML = episodes
+    .slice(0, 12)
+    .map(
+      (ep, i) => `
+      <div class="ep-card" data-idx="${i}">
+        <div class="ep-hdr">
+          <span class="ep-time">⏱ ${fmtTime(ep.t_start)}–${fmtTime(ep.t_end)}</span>
+          <span class="ep-badge">${ep.att_formation} vs ${ep.def_formation}</span>
+          <span class="ep-sev">Sev ${(ep.severity * 100).toFixed(0)}%</span>
+        </div>
+        <div class="ep-desc">${ep.description}</div>
+        <div class="ep-foot">
+          <span>🎬 ${ep.video_name || ep.match_title || ''}</span>
+          <span class="ep-cta">▶ Guarda Clip & Lavagna</span>
+        </div>
+      </div>
+    `
+    )
+    .join('');
+
+  container.querySelectorAll('.ep-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const ep = episodes[Number(card.dataset.idx)];
+      openEpisodeModal(ep);
+    });
+  });
+}
+
+// =========================================================================
+// EPISODE INSPECTOR MODAL (2D Whiteboard + Exact Video Clip Player!)
+// =========================================================================
+function openEpisodeModal(ep) {
+  const modal = document.getElementById('episodeModal');
+  const title = document.getElementById('epModalTitle');
+  const sub = document.getElementById('epModalSub');
+  const canvas = document.getElementById('epModalCanvas');
+  const video = document.getElementById('epModalVideo');
+
+  title.textContent = `${ep.zone_name} — ${BT_LABELS[ep.breakthrough_type] || ep.breakthrough_type}`;
+  sub.textContent = ep.description;
+  modal.style.display = 'flex';
+
+  const snap = ep.snapshot || {};
+  drawUndefendablePitch(canvas, {
+    defPts: snap.def_pts || [],
+    attPts: snap.att_pts || [],
+    metrics: {
+      backline_x: snap.backline_x,
+      midline_x: snap.midline_x,
+      frontline_x: snap.frontline_x,
+    },
+    vectors: [
+      {
+        x1: ep.origin_x,
+        y1: ep.origin_y,
+        x2: ep.target_x,
+        y2: ep.target_y,
+        color: '#38bdf8',
+        width: 3.5,
+      },
+    ],
+  });
+
+  const openB2dBtn = document.getElementById('btnEpOpenBoard2d');
+  if (openB2dBtn) {
+    openB2dBtn.onclick = () => {
+      modal.style.display = 'none';
+      if (video) video.pause();
+      if (ep.match_id) openBoard2DMatch(ep.match_id, ep.t_start || 0);
+    };
+  }
+
+  if (ep.video_path) {
+    const srcUrl = `/api/video-stream?path=${encodeURIComponent(ep.video_path)}`;
+    if (video.dataset.loadedPath !== ep.video_path) {
+      video.src = srcUrl;
+      video.dataset.loadedPath = ep.video_path;
+    }
+    const seekTo = Math.max(0, (ep.t_start || 0) - 1.5);
+    const doSeek = () => {
+      try {
+        video.currentTime = seekTo;
+        video.play().catch(() => {});
+      } catch (_) {}
+    };
+    if (video.readyState >= 1) doSeek();
+    else video.addEventListener('loadedmetadata', doSeek, { once: true });
+  }
+}
+
+// =========================================================================
+// RESUMABLE BATCH INDEXER & DATABASE TAB
+// =========================================================================
+function renderBatchHistory(batches, matches) {
+  const bWrap = document.getElementById('batchCursorsList');
+  if (bWrap) {
+    if (!batches.length) {
+      bWrap.innerHTML = '<div class="empty-note">Nessuna sessione batch ancora avviata. Inserisci il percorso della tua cartella di partite qui sopra.</div>';
+    } else {
+      bWrap.innerHTML = batches
+        .map(
+          (b) => `
+          <div class="batch-row">
+            <div class="br-left">
+              <div class="br-path">📁 ${b.folder_path}</div>
+              <div class="br-meta">
+                Cursore: <strong>Partita ${b.current_index} / ${b.total_videos}</strong> •
+                Completate: ${b.completed_count} • Errori: ${b.failed_count} •
+                ${b.fps} fps • Stato: <span class="st-pill st-${b.status}">${b.status.toUpperCase()}</span>
+              </div>
+              <div class="br-msg">${b.last_message || ''}</div>
+            </div>
+            ${
+              b.status !== 'done'
+                ? `<button class="btn btn-primary btn-sm btn-resume-batch" data-bid="${b.batch_id}" data-folder="${b.folder_path}" data-fps="${b.fps}">▶ Riprendi da #${Math.min(b.total_videos, b.current_index + 1)}</button>`
+                : `<span class="done-tag">✅ Completato</span>`
+            }
+          </div>
+        `
+        )
+        .join('');
+
+      bWrap.querySelectorAll('.btn-resume-batch').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const q = document.getElementById('batchQualitySelect')?.value || 'high';
+          const limVal = document.getElementById('batchMaxMatches')?.value;
+          const lim = limVal && Number(limVal) > 0 ? Number(limVal) : null;
+          startBatchJob(btn.dataset.folder, Number(btn.dataset.fps), q, lim, false, btn.dataset.bid);
+        });
+      });
+    }
+  }
+
+  renderMatchesTable(matches);
+}
+
+function renderMatchesTable(matches, totalCount = null) {
+  const mBody = document.getElementById('indexedMatchesBody');
+  const cntLbl = document.getElementById('matchesCountLabel');
+  if (cntLbl && totalCount !== null) {
+    cntLbl.innerHTML = `Mostrate <strong>${matches.length}</strong> di <strong>${totalCount}</strong> partite nel database. Clicca <strong>📋 Lavagna 2D</strong> per aprirla affiancata al video.`;
+  }
+  if (!mBody) return;
+  if (!matches.length) {
+    mBody.innerHTML = '<tr><td colspan="8" class="empty-note">Nessuna partita trovata nel database tattico.</td></tr>';
+    return;
+  }
+  mBody.innerHTML = matches
+    .map(
+      (m) => `
+      <tr>
+        <td><strong>${m.match_title}</strong><div class="td-sub">${m.video_name}</div></td>
+        <td>${m.team_left} vs ${m.team_right}</td>
+        <td>${m.fps} fps</td>
+        <td>${m.valid_tactical_frames} / ${m.frames_sampled}</td>
+        <td>${m.scene_cuts}</td>
+        <td>${(m.processing_sec || 0).toFixed(1)}s</td>
+        <td><span class="st-pill st-${m.status}">${m.status}</span></td>
+        <td>
+          ${
+            m.status === 'done' && m.board_path
+              ? `<button class="btn btn-accent btn-sm btn-open-b2d" data-mid="${m.match_id}">📋 Lavagna 2D</button>`
+              : `<span class="td-sub">—</span>`
+          }
+        </td>
+      </tr>
+    `
+    )
+    .join('');
+
+  mBody.querySelectorAll('.btn-open-b2d').forEach((btn) => {
+    btn.addEventListener('click', () => openBoard2DMatch(btn.dataset.mid));
+  });
+}
+
+async function startBatchJob(folderOrFile, fps, quality = 'high', maxMatches = null, recursive = false, resumeBatchId = null) {
+  const progCard = document.getElementById('batchProgressCard');
+  progCard.style.display = 'block';
+  document.getElementById('bpMsg').textContent = 'Avvio indicizzazione batch resumable...';
+
+  const res = await fetch('/api/tactical/batch/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      folder_or_file: folderOrFile,
+      fps: Number(fps),
+      quality: quality || 'high',
+      max_matches: maxMatches && Number(maxMatches) > 0 ? Number(maxMatches) : null,
+      recursive: Boolean(recursive),
+      resume_batch_id: resumeBatchId,
+    }),
+  });
+  const job = await res.json();
+  tState.activeBatchJobId = job.job_id;
+  document.getElementById('btnPauseBatch').style.display = 'inline-flex';
+
+  if (tState.batchPollTimer) clearInterval(tState.batchPollTimer);
+  tState.batchPollTimer = setInterval(async () => {
+    try {
+      const jr = await fetch(`/api/tactical/jobs/${job.job_id}`);
+      const j = await jr.json();
+      document.getElementById('bpTitle').textContent = `Batch: Partita ${j.current_index || 0} / ${j.total || '?'} (${j.completed || 0} salvate)`;
+      document.getElementById('bpPct').textContent = `${(j.overall_pct || 0).toFixed(1)}%`;
+      document.getElementById('bpFill').style.width = `${j.overall_pct || 0}%`;
+      document.getElementById('bpMatchFill').style.width = `${j.match_pct || 0}%`;
+      document.getElementById('bpMsg').textContent = j.message || '';
+
+      if (j.status === 'done' || j.status === 'paused' || j.status === 'error') {
+        clearInterval(tState.batchPollTimer);
+        tState.batchPollTimer = null;
+        document.getElementById('btnPauseBatch').style.display = 'none';
+        await refreshTacticalSummary();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, 1500);
+}
+
+// =========================================================================
+// OPPONENT SCOUTING TAB (Upload/Local Video -> Undefendable Zones Dossier!)
+// =========================================================================
+async function startOpponentScout() {
+  const fps = Number(document.getElementById('scoutFpsSelect').value || 2.0);
+  const quality = document.getElementById('scoutQualitySelect')?.value || 'ultra';
+  const preset = document.getElementById('scoutPresetSelect').value || 'auto';
+  const tl = document.getElementById('scoutTeamLeft').value.trim();
+  const tr = document.getElementById('scoutTeamRight').value.trim();
+  const saveToDb = document.getElementById('scoutSaveToDb').checked;
+
+  const prog = document.getElementById('scoutProgressCard');
+  const results = document.getElementById('scoutResultsWrap');
+  prog.style.display = 'block';
+  results.style.display = 'none';
+  document.getElementById('spFill').style.width = '5%';
+  document.getElementById('spMsg').textContent = `Avvio analisi tattica avversario (${quality.toUpperCase()} @ ${fps} fps)...`;
+
+  let job;
+  if (tState.scoutSourceMode === 'upload') {
+    if (!tState.scoutFile) {
+      alert('Seleziona prima un file video da caricare.');
+      prog.style.display = 'none';
+      return;
+    }
+    const fd = new FormData();
+    fd.append('file', tState.scoutFile);
+    fd.append('fps', String(fps));
+    fd.append('quality', quality);
+    fd.append('preset', preset);
+    fd.append('team_left_name', tl);
+    fd.append('team_right_name', tr);
+    fd.append('save_to_db', String(saveToDb));
+    const res = await fetch('/api/tactical/scout-upload', { method: 'POST', body: fd });
+    job = await res.json();
+  } else {
+    const vpath = document.getElementById('scoutCustomPath').value.trim() || document.getElementById('scoutLocalSelect').value;
+    if (!vpath) {
+      alert('Seleziona un video locale o incolla il percorso del file.');
+      prog.style.display = 'none';
+      return;
+    }
+    const res = await fetch('/api/tactical/scout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        video_path: vpath,
+        fps,
+        quality,
+        preset,
+        team_left_name: tl || null,
+        team_right_name: tr || null,
+        save_to_db: saveToDb,
+      }),
+    });
+    job = await res.json();
+  }
+
+  tState.activeScoutJobId = job.job_id;
+  if (tState.scoutPollTimer) clearInterval(tState.scoutPollTimer);
+  tState.scoutPollTimer = setInterval(async () => {
+    try {
+      const jr = await fetch(`/api/tactical/jobs/${job.job_id}`);
+      const j = await jr.json();
+      document.getElementById('spPct').textContent = `${(j.overall_pct || 0).toFixed(1)}%`;
+      document.getElementById('spFill').style.width = `${j.overall_pct || 0}%`;
+      document.getElementById('spMsg').textContent = j.message || '';
+
+      if (j.status === 'done') {
+        clearInterval(tState.scoutPollTimer);
+        tState.scoutDossier = j.result;
+        renderScoutDossier(j.result);
+        refreshTacticalSummary();
+      } else if (j.status === 'error') {
+        clearInterval(tState.scoutPollTimer);
+        document.getElementById('spMsg').textContent = `❌ ${j.error || 'Errore scouting'}`;
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, 1200);
+}
+
+function renderScoutDossier(dossier) {
+  const wrap = document.getElementById('scoutResultsWrap');
+  wrap.style.display = 'block';
+  const teamKeys = Object.keys(dossier.teams || {});
+  if (!teamKeys.length) {
+    wrap.innerHTML = '<div class="empty-note">Nessuna fase difensiva valida rilevata in questo video.</div>';
+    return;
+  }
+  tState.scoutSelectedTeam = teamKeys[0];
+
+  const tabsEl = document.getElementById('scoutTeamTabs');
+  tabsEl.innerHTML = teamKeys
+    .map(
+      (tk) => `
+      <button class="stab ${tk === tState.scoutSelectedTeam ? 'active' : ''}" data-tk="${tk}">
+        🛡️ ${dossier.teams[tk].team_name} (${dossier.teams[tk].primary_formation})
+      </button>
+    `
+    )
+    .join('');
+
+  tabsEl.querySelectorAll('.stab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tState.scoutSelectedTeam = btn.dataset.tk;
+      tabsEl.querySelectorAll('.stab').forEach((b) => b.classList.toggle('active', b === btn));
+      renderScoutTeamPanel(dossier.teams[tState.scoutSelectedTeam]);
+    });
+  });
+
+  renderScoutTeamPanel(dossier.teams[tState.scoutSelectedTeam]);
+}
+
+function renderScoutTeamPanel(tr) {
+  if (!tr) return;
+  document.getElementById('scoutDnaHeader').innerHTML = `
+    <div>
+      <h3>Report Zone Indifendibili — ${tr.team_name}</h3>
+      <p class="panel-sub">Struttura Difensiva Principale: <strong>${tr.primary_formation} (${tr.primary_block})</strong> • ${tr.total_defending_frames} frame difensivi analizzati</p>
+    </div>
+  `;
+
+  const topStruct = tr.structures && tr.structures[0];
+  const vectors = (tr.recommended_blueprints || []).slice(0, 4).map((b) => ({
+    x1: b.avg_vector.x1,
+    y1: b.avg_vector.y1,
+    x2: b.avg_vector.x2,
+    y2: b.avg_vector.y2,
+    color: '#22d3ee',
+  }));
+
+  drawUndefendablePitch(document.getElementById('scoutPitchCanvas'), {
+    grid: tr.overall_undefendable_grid,
+    metrics: topStruct
+      ? {
+          backline_x: topStruct.avg_backline_x,
+          midline_x: Math.round((topStruct.avg_backline_x - topStruct.avg_gap_def_mid) * 10) / 10,
+          frontline_x: Math.round((topStruct.avg_backline_x - topStruct.avg_block_length) * 10) / 10,
+        }
+      : null,
+    defPts: topStruct ? topStruct.avg_def_shape : [],
+    vectors,
+  });
+
+  // Opponent's defensive structure breakdown
+  document.getElementById('scoutStructuresList').innerHTML = (tr.structures || [])
+    .slice(0, 5)
+    .map(
+      (s) => `
+      <div class="scout-struct-card">
+        <div class="ss-top">
+          <strong>${s.def_formation} — ${s.block_height}</strong>
+          <span class="ss-pct">${s.pct_of_defending}% del tempo</span>
+        </div>
+        <div class="ss-meta">Linea ${s.avg_backline_x}m • Gap Dif-Cen ${s.avg_gap_def_mid}m • Match nel DB: ${s.db_matches_backing} (${s.db_episodes_backing} episodi)</div>
+        <div class="ss-zones">
+          ${(s.vulnerable_zones || [])
+            .slice(0, 3)
+            .map((z) => `<span class="vuln-chip">🔥 ${z.zone_name} (${z.vulnerability_index})</span>`)
+            .join('')}
+        </div>
+      </div>
+    `
+    )
+    .join('');
+
+  // Recommended Attack Blueprints matched from the DB
+  document.getElementById('scoutBlueprintsList').innerHTML = (tr.recommended_blueprints || []).length
+    ? tr.recommended_blueprints
+        .slice(0, 6)
+        .map(
+          (b) => `
+        <div class="bp-card">
+          <div class="bp-top">
+            <span class="bp-pill">${b.att_formation} vs ${b.against_formation}</span>
+            <span class="bp-type">${BT_LABELS[b.breakthrough_type] || b.breakthrough_type}</span>
+            <span class="bp-cnt">${b.count}× DB</span>
+          </div>
+          <div class="bp-zone">🎯 Attacca: <strong>${b.zone_name}</strong> (${b.against_block})</div>
+        </div>
+      `
+        )
+        .join('')
+    : '<div class="empty-note">Indicizza più partite nel Database per arricchire i blueprint consigliati contro questo modulo.</div>';
+
+  // Both opponent's own conceded clips AND DB reference clips!
+  renderEpisodeCards(document.getElementById('scoutOppClips'), tr.opponent_conceded_episodes || []);
+  renderEpisodeCards(document.getElementById('scoutDbClips'), tr.db_reference_episodes || []);
+}
+
+// =========================================================================
+// WIRE EVENT LISTENERS
+// =========================================================================
+export function initTacticalUI() {
+  // Top nav entry buttons
+  document.getElementById('btnGoTacticalHome')?.addEventListener('click', () => showTacticalView('playbook'));
+  document.getElementById('btnHeroOpenTactical')?.addEventListener('click', () => showTacticalView('playbook'));
+  document.getElementById('btnGoTacticalStudio')?.addEventListener('click', () => showTacticalView('playbook'));
+  document.getElementById('btnGoBoard2dHome')?.addEventListener('click', async () => {
+    const res = await fetch('/api/tactical/matches?limit=20');
+    const data = await res.json();
+    const first = (data.matches || []).find((m) => m.status === 'done' && m.board_path);
+    if (first) openBoard2DMatch(first.match_id);
+    else showTacticalView('batch');
+  });
+
+  // Live paginated search across 1,500+ matches!
+  let searchTimer = null;
+  document.getElementById('tacMatchSearch')?.addEventListener('input', (e) => {
+    clearTimeout(searchTimer);
+    const q = e.target.value;
+    searchTimer = setTimeout(async () => {
+      const res = await fetch(`/api/tactical/matches?q=${encodeURIComponent(q)}&limit=100`);
+      const data = await res.json();
+      renderMatchesTable(data.matches || [], data.total || 0);
+    }, 220);
+  });
+
+  document.getElementById('btnTacBackHome')?.addEventListener('click', () => {
+    tacticalView.style.display = 'none';
+    homeView.style.display = 'block';
+  });
+  document.getElementById('btnTacGoStudio')?.addEventListener('click', () => {
+    tacticalView.style.display = 'none';
+    document.getElementById('btnGoStudioNav')?.click();
+  });
+
+  // Sub-tabs
+  document.querySelectorAll('.tac-subtab').forEach((btn) => {
+    btn.addEventListener('click', () => switchTacticalSubTab(btn.dataset.tab));
+  });
+
+  // Playbook filters
+  document.getElementById('pbBlockFilter')?.addEventListener('change', (e) => {
+    tState.selectedBlockHeight = e.target.value;
+    loadPlaybook(tState.selectedFormation, tState.selectedBlockHeight);
+  });
+  document.getElementById('pbGridMode')?.addEventListener('change', (e) => {
+    tState.heatmapMode = e.target.value;
+    loadPlaybook(tState.selectedFormation, tState.selectedBlockHeight);
+  });
+
+  // Instant 3D bundle ingestion button
+  document.getElementById('btnIngestBundles')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '⏳ Importazione in corso...';
+    try {
+      const res = await fetch('/api/tactical/ingest-bundles', { method: 'POST' });
+      const data = await res.json();
+      btn.textContent = `✅ Importati ${data.ingested.length} bundle 3D!`;
+      await refreshTacticalSummary();
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.textContent = '⚡ Importa Subito Bundle 3D Esistenti (<1s)';
+      }, 2500);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '❌ Errore importazione';
+    }
+  });
+
+  // Quick 1-click match limit chips (Test 1 / 3 / 5 / 10 / 50 / Tutte)
+  const limInput = document.getElementById('batchMaxMatches');
+  document.querySelectorAll('.limit-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      if (limInput) limInput.value = chip.dataset.limit || '';
+      document.querySelectorAll('.limit-chip').forEach((c) => c.classList.toggle('active', c === chip));
+    });
+  });
+  limInput?.addEventListener('input', () => {
+    const v = limInput.value.trim();
+    document.querySelectorAll('.limit-chip').forEach((c) => c.classList.toggle('active', (c.dataset.limit || '') === v));
+  });
+
+  // Folder Preview & Batch Start / Pause
+  document.getElementById('btnPreviewFolder')?.addEventListener('click', async () => {
+    const folder = document.getElementById('batchFolderPath').value.trim();
+    const rec = document.getElementById('batchRecursive').checked;
+    const limVal = document.getElementById('batchMaxMatches')?.value;
+    const lim = limVal && Number(limVal) > 0 ? Number(limVal) : null;
+    if (!folder) return;
+    const res = await fetch(`/api/tactical/preview-folder?path=${encodeURIComponent(folder)}&recursive=${rec}`);
+    const data = await res.json();
+    const remaining = Math.max(0, data.total - data.already_done);
+    const willRun = lim ? Math.min(remaining, lim) : remaining;
+    const el = document.getElementById('batchFolderPreview');
+    el.style.display = 'block';
+    el.innerHTML = `<strong>${data.total} video trovati</strong> (${data.already_done} già nel DB, <strong>${remaining} nuovi</strong> • in questo avvio ne verranno analizzati <strong>${willRun}</strong>): ` +
+      data.videos.slice(0, 6).map((v) => `${v.already_indexed ? '✅' : '🆕'} ${v.name}`).join(' • ') +
+      (data.total > 6 ? ` ... (+${data.total - 6} altri)` : '');
+  });
+
+  document.getElementById('btnStartBatch')?.addEventListener('click', () => {
+    const folder = document.getElementById('batchFolderPath').value.trim();
+    const fps = Number(document.getElementById('batchFpsSelect').value || 2.0);
+    const quality = document.getElementById('batchQualitySelect')?.value || 'high';
+    const limVal = document.getElementById('batchMaxMatches')?.value;
+    const maxMatches = limVal && Number(limVal) > 0 ? Number(limVal) : null;
+    const rec = document.getElementById('batchRecursive').checked;
+    if (!folder) {
+      alert('Inserisci il percorso di una cartella o di un file video da indicizzare.');
+      return;
+    }
+    startBatchJob(folder, fps, quality, maxMatches, rec, null);
+  });
+
+  document.getElementById('btnPauseBatch')?.addEventListener('click', async () => {
+    if (!tState.activeBatchJobId) return;
+    await fetch(`/api/tactical/batch/${tState.activeBatchJobId}/pause`, { method: 'POST' });
+  });
+
+  // Scout Source Tabs (Local vs Upload)
+  document.getElementById('tabScoutLocal')?.addEventListener('click', () => {
+    tState.scoutSourceMode = 'local';
+    document.getElementById('tabScoutLocal').classList.add('active');
+    document.getElementById('tabScoutUpload').classList.remove('active');
+    document.getElementById('panelScoutLocal').style.display = 'block';
+    document.getElementById('panelScoutUpload').style.display = 'none';
+  });
+  document.getElementById('tabScoutUpload')?.addEventListener('click', () => {
+    tState.scoutSourceMode = 'upload';
+    document.getElementById('tabScoutUpload').classList.add('active');
+    document.getElementById('tabScoutLocal').classList.remove('active');
+    document.getElementById('panelScoutUpload').style.display = 'block';
+    document.getElementById('panelScoutLocal').style.display = 'none';
+  });
+
+  const sDrop = document.getElementById('scoutDropZone');
+  const sInput = document.getElementById('scoutFileInput');
+  sDrop?.addEventListener('click', () => sInput.click());
+  sDrop?.addEventListener('dragover', (e) => { e.preventDefault(); sDrop.classList.add('dragover'); });
+  sDrop?.addEventListener('dragleave', () => sDrop.classList.remove('dragover'));
+  sDrop?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    sDrop.classList.remove('dragover');
+    if (e.dataTransfer.files[0]) {
+      tState.scoutFile = e.dataTransfer.files[0];
+      document.getElementById('scoutFileLabel').textContent = `🎞️ ${tState.scoutFile.name} (${(tState.scoutFile.size / 1e6).toFixed(1)} MB)`;
+    }
+  });
+  sInput?.addEventListener('change', () => {
+    if (sInput.files[0]) {
+      tState.scoutFile = sInput.files[0];
+      document.getElementById('scoutFileLabel').textContent = `🎞️ ${tState.scoutFile.name} (${(tState.scoutFile.size / 1e6).toFixed(1)} MB)`;
+    }
+  });
+
+  document.getElementById('btnStartScout')?.addEventListener('click', startOpponentScout);
+
+  // Episode Modal Close
+  document.getElementById('btnCloseEpModal')?.addEventListener('click', () => {
+    document.getElementById('episodeModal').style.display = 'none';
+    const v = document.getElementById('epModalVideo');
+    if (v) v.pause();
+  });
+  document.getElementById('episodeModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'episodeModal') {
+      document.getElementById('episodeModal').style.display = 'none';
+      const v = document.getElementById('epModalVideo');
+      if (v) v.pause();
+    }
+  });
+}
