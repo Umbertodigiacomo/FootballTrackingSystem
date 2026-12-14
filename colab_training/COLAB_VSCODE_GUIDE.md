@@ -1,10 +1,26 @@
-# 🚀 Guida Completa: Self-Training su Google Colab da VS Code + Workflow 1.500 Partite
+# 🚀 Guida Completa: Training su Google Colab Cloud da VS Code (`OmniPitch` End-to-End + Workflow 1.500 Partite)
 
-Questa guida spiega passo-passo come:
-1. Installare il repository sul **PC Windows** (o Mac) dove c'è l'hard disk con le partite.
-2. Estrarre automaticamente il **dataset compatto (`ball_dataset.zip`, ~0.5–1.5 GB)** da 30–50 partite diverse (con **Hard Negatives** automatici di scarpini, conetti e pali!).
-3. Collegare **VS Code direttamente alle GPU di Google Colab (`L4` / `A100` / `T4`)** per addestrare in 20–45 minuti il modello **Universale (`ball_yolo11_universal.pt`)**.
-4. Copiare il file `.pt` sul PC locale per usarlo **100% offline per sempre**!
+Questa guida copre **due flussi pronti all'uso** direttamente da **VS Code collegato alle GPU Cloud di Google Colab (`A100` / `L4` / `T4`)**:
+1. **⚡ Modello Unico End-to-End `OmniPitch-YOLO11-Pose`** (*giocatori + 17 keypoint postura/orientamento corpo + pallone in un singolo forward pass*) → notebook **`colab_training/Match3D_OmniPitch_End2End_Colab.ipynb`** (pronto subito su Man City–Tottenham con `omnipitch_dataset.zip` da soli **76 MB**!).
+2. **🏆 Workflow Completo 1.500 Partite** sul PC Windows dell'amico → indicizzazione Zone Indifendibili + Self-Training Universale (`Match3D_Universal_Ball_Colab.ipynb` & `Match3D_Coach_AI_Models_Colab.ipynb`).
+
+---
+
+## ⚡ Quickstart Immediato: Lanciare `OmniPitch` End-to-End su Colab Cloud da VS Code (3 minuti!)
+
+1. **Copia i 3 file pronti su Google Drive** nella cartella `My Drive/match3d_training/` *(~99 MB totali!)*:
+   - `colab_training/omnipitch_dataset.zip` (**76 MB** — 1.330 patch train + 187 val mai viste, 9.938 scheletri 17-kpt, 634 palle verificate, 373 patch sintetiche palla bianca & maglie multi-colore, 237 hard negative!)
+   - *(Opzionale per test immediato su GPU Cloud)* `colab_training/test_unseen_mcitot_12s.mp4` (**5.7 MB**, min `95:00–95:12` mai visti) e `chunks/chunk_02.mp4` (**17 MB**, Liverpool–Real Madrid 360p palla bianca!).
+2. **Apri `colab_training/Match3D_OmniPitch_End2End_Colab.ipynb` in VS Code** *(assicurati di avere le estensioni `google.colab` e `ms-toolsai.jupyter`)*.
+3. Clicca in alto a destra su **`Select Kernel`** → **`Colab`** → **`New Colab Server`** → scegli GPU (**`A100`** → `YOLO11l-Pose 960px`, **`L4`** → `YOLO11m-Pose 800px`, oppure **`T4`** gratis → `YOLO11m-Pose 640px`).
+4. Premi **`Run All`**: in ~12–16 minuti salva automaticamente su Google Drive (`My Drive/match3d_training/outputs/`):
+   - **`omnipitch_yolo11_pose.pt`** (il modello End-to-End addestrato!)
+   - **`results.png` + `val_batch0_pred.jpg`** (metriche e predizioni visive)
+   - **`omnipitch_unseen_mcitot.mp4`** e **`omnipitch_zeroshot_ucl.mp4`** + griglie 6-frame!
+5. Copia `omnipitch_yolo11_pose.pt` dentro **`match3d/models/omnipitch_yolo11_pose.pt`** sul tuo Mac e testalo offline su qualunque nuova partita scaricherai:
+   ```bash
+   ./run_match3d.sh test-omnipitch <nuova_partita.mp4> --start-sec 60 --duration 15 --out-video tactical_db/screenshots/test_nuova.mp4
+   ```
 
 ---
 

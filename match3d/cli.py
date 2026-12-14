@@ -15,6 +15,8 @@ from .ball_tracker_50hz import (
     render_50hz_verification_artifacts,
     track_ball_50hz_clip,
 )
+from .build_omnipitch_dataset import build_omnipitch_dataset_from_full_match
+from .omnipitch_inference import DEFAULT_OMNIPITCH_MODEL, run_omnipitch_benchmark
 from .player_pose import enrich_board_with_kinematic_and_pose_orientation
 from .self_train_dataset import export_self_training_ball_dataset
 from .self_train_pose_dataset import export_self_training_pose_dataset
@@ -119,6 +121,29 @@ def main() -> None:
     )
     p_ap.add_argument("match_id", help="Match ID in Tactical DB (e.g., m_451ec895a3)")
     p_ap.add_argument("--db", default=None, help="Optional custom Tactical SQLite DB path")
+
+    p_ob = sub.add_parser(
+        "build-omnipitch-dataset",
+        help="Squeeze a full match into multi-scale 640x640 patches for End-to-End OmniPitch-YOLO11s-Pose (Players + 17-kpt Pose + Ball)",
+    )
+    p_ob.add_argument("video", help="Path to full match video (.webm/.mp4/.mkv)")
+    p_ob.add_argument("-o", "--output", default="colab_training/omnipitch_dataset", help="Output dataset directory")
+    p_ob.add_argument("--train-frames", type=int, default=175, help="Sampled timestamps across 0..78%% of match (default: 175)")
+    p_ob.add_argument("--val-frames", type=int, default=32, help="Unseen validation timestamps across 80..95.5%% (default: 32)")
+
+    p_ot = sub.add_parser(
+        "test-omnipitch",
+        help="Test the single End-to-End OmniPitch-YOLO11s-Pose model on ANY match video (outputs playable demo MP4 + 6-frame QA grid)",
+    )
+    p_ot.add_argument("video", help="Path to any match video (.mp4/.webm/.mkv)")
+    p_ot.add_argument("--start-sec", type=float, default=0.0, help="Clip start time in seconds (default: 0.0)")
+    p_ot.add_argument("--duration", type=float, default=12.0, help="Clip duration in seconds (default: 12.0)")
+    p_ot.add_argument("--fps", type=float, default=25.0, help="Inference FPS (default: 25.0)")
+    p_ot.add_argument("--weights", default=str(DEFAULT_OMNIPITCH_MODEL), help="Path to trained omnipitch_yolo11s_pose.pt")
+    p_ot.add_argument("--out-video", default=None, help="Optional output playable demo MP4 path")
+    p_ot.add_argument("--out-grid", default="tactical_db/screenshots/omnipitch_test_grid.jpg", help="Output 6-frame QA grid JPG path")
+    p_ot.add_argument("--player-conf", type=float, default=0.26, help="Player detection confidence threshold")
+    p_ot.add_argument("--ball-conf", type=float, default=0.16, help="Ball detection confidence threshold")
 
     args = parser.parse_args()
 
@@ -275,6 +300,35 @@ def main() -> None:
         bp = db.boards_dir / f"{args.match_id}.json.gz"
         res = enrich_board_with_kinematic_and_pose_orientation(bp)
         print("Pose & Body Orientation Analysis:", json.dumps(res, indent=2))
+    elif args.cmd == "build-omnipitch-dataset":
+        def ocb(pct: float, msg: str) -> None:
+            print(f"[{pct:5.1f}%] {msg}", flush=True)
+
+        stats = build_omnipitch_dataset_from_full_match(
+            video_path=args.video,
+            output_dir=args.output,
+            n_train_frames=args.train_frames,
+            n_val_frames=args.val_frames,
+            progress_cb=ocb,
+        )
+        print("OmniPitch Dataset Ready:", json.dumps(stats, indent=2))
+    elif args.cmd == "test-omnipitch":
+        def tcb(pct: float, msg: str) -> None:
+            print(f"[{pct:5.1f}%] {msg}", flush=True)
+
+        stats = run_omnipitch_benchmark(
+            video_path=args.video,
+            start_sec=args.start_sec,
+            duration_sec=args.duration,
+            target_fps=args.fps,
+            weights_path=args.weights,
+            output_video=args.out_video,
+            output_grid=args.out_grid,
+            player_conf=args.player_conf,
+            ball_conf=args.ball_conf,
+            progress_cb=tcb,
+        )
+        print("OmniPitch End-to-End Test Result:", json.dumps(stats, indent=2))
 
 
 if __name__ == "__main__":
