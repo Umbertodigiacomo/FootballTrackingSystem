@@ -504,9 +504,10 @@
       <!-- Live Knowledge Base KPI Strip -->
       <div class="tac-kpi-row" id="tacKpiRow"></div>
 
-      <!-- 3 Tactical Mode Sub-Tabs -->
+      <!-- 4 Tactical Mode Sub-Tabs -->
       <div class="tac-subtabs">
         <button class="tac-subtab active" data-tab="playbook">🧩 Playbook Moduli (4-4-2, 5-4-1, 4-3-3...)</button>
+        <button class="tac-subtab" data-tab="coach">📊 Dashboard Allenatore & Postura</button>
         <button class="tac-subtab" data-tab="scout">🔍 Scouting Nuovo Avversario</button>
         <button class="tac-subtab" data-tab="batch">📚 Database & Batch Resumable</button>
       </div>
@@ -785,8 +786,70 @@
                   <th>Lavagna 2D</th>
                 </tr>
               </thead>
-              <tbody id="indexedMatchesBody"></tbody>
-            </table>
+                  <tbody id="indexedMatchesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+      <!-- SUB-TAB 4: DASHBOARD ALLENATORE & POSTURA GIOCATORI -->
+      <section id="tacPanelCoach" class="tac-panel" style="display:none;">
+        <div class="card-panel" style="margin-bottom:14px;">
+          <div class="panel-header" style="flex-wrap:wrap;gap:10px;">
+            <div>
+              <h2>📊 Dashboard Allenatore — Postura, Orientamento Corpo & Zone Indifendibili</h2>
+              <p class="panel-sub">Analizza <strong>ricezioni a corpo aperto</strong>, <strong>esposizione sul lato cieco (spalle dei difensori)</strong> e matrice di rottura per modulo. Esporta il dataset pronto per Google Colab con 1 click.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="coachMatchSelect" class="ctrl-select" style="max-width:280px;"></select>
+              <button id="btnCoachOpenBoard2d" class="btn btn-accent btn-sm">📋 Apri Lavagna 2D + Coni Ciechi</button>
+              <button id="btnCoachExportDataset" class="btn btn-primary btn-sm">📦 Esporta Dataset Zone (.zip Colab)</button>
+            </div>
+          </div>
+          <div id="coachExportStatus" style="margin-top:8px;font-size:12.5px;color:#34d399;display:none;"></div>
+        </div>
+
+        <!-- Team Posture & Orientation Comparison Cards -->
+        <div id="coachPoseCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:14px;"></div>
+
+        <div class="pb-bottom-grid">
+          <!-- Left: Vulnerability Matrix across all indexed matches -->
+          <div class="card-panel">
+            <h3>🎯 Matrice Vulnerabilità (Modulo × Zona Indifendibile)</h3>
+            <p class="panel-sub" style="margin-bottom:10px;">Aggregazione su tutte le partite indicizzate nel Database SQLite.</p>
+            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+              <table class="stats-table">
+                <thead>
+                  <tr>
+                    <th>Struttura Difensiva</th>
+                    <th>Rotture</th>
+                    <th>Gravità</th>
+                    <th>Top Zone Indifendibili</th>
+                  </tr>
+                </thead>
+                <tbody id="coachMatrixBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Right: Per-Player Posture & Blind-Side Exposure Ranking -->
+          <div class="card-panel">
+            <h3>👁️ Postura & Lato Cieco per Giocatore</h3>
+            <p class="panel-sub" style="margin-bottom:10px;">Ordinati per % esposizione sul lato cieco difensivo (dove attaccare le spalle!).</p>
+            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+              <table class="stats-table">
+                <thead>
+                  <tr>
+                    <th>Giocatore</th>
+                    <th>Lato Cieco %</th>
+                    <th>Corpo Aperto %</th>
+                    <th>Prontezza Dif. %</th>
+                    <th>Sprint %</th>
+                  </tr>
+                </thead>
+                <tbody id="coachPlayersPoseBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -906,6 +969,7 @@
               <label><input type="checkbox" id="b2dChkHeat" checked /> Zone Indifendibili Live</label>
               <label><input type="checkbox" id="b2dChkCorridors" checked /> 5 Corridoi</label>
               <label><input type="checkbox" id="b2dChkLines" checked /> Linee Reparto</label>
+              <label><input type="checkbox" id="b2dChkPose" checked /> 👁️ Postura / Coni Ciechi</label>
               <label><input type="checkbox" id="b2dChkLabels" checked /> Nomi</label>
             </div>
           </div>

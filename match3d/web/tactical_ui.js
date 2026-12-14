@@ -298,8 +298,110 @@ function switchTacticalSubTab(tab) {
     b.classList.toggle('active', b.dataset.tab === tab);
   });
   document.getElementById('tacPanelPlaybook').style.display = tab === 'playbook' ? 'block' : 'none';
+  const coachEl = document.getElementById('tacPanelCoach');
+  if (coachEl) coachEl.style.display = tab === 'coach' ? 'block' : 'none';
   document.getElementById('tacPanelScout').style.display = tab === 'scout' ? 'block' : 'none';
   document.getElementById('tacPanelBatch').style.display = tab === 'batch' ? 'block' : 'none';
+  if (tab === 'coach') {
+    refreshCoachDashboard();
+  }
+}
+
+let _coachSelectedMatchId = null;
+
+async function refreshCoachDashboard(matchId = null) {
+  const qs = matchId ? `?match_id=${encodeURIComponent(matchId)}` : (_coachSelectedMatchId ? `?match_id=${encodeURIComponent(_coachSelectedMatchId)}` : '');
+  try {
+    const res = await fetch(`/api/tactical/coach-dashboard${qs}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    _coachSelectedMatchId = data.selected_match_id || null;
+
+    // Populate match dropdown
+    const sel = document.getElementById('coachMatchSelect');
+    if (sel) {
+      sel.innerHTML = (data.matches || [])
+        .map((m) => `<option value="${m.match_id}" ${m.match_id === _coachSelectedMatchId ? 'selected' : ''}>${m.title}</option>`)
+        .join('');
+    }
+
+    // 1. Posture & Body Orientation Team Cards
+    const cardsEl = document.getElementById('coachPoseCards');
+    const ps = data.pose_summary;
+    if (cardsEl) {
+      if (ps && ps.teams) {
+        const tl = ps.teams.team_left || {};
+        const tr = ps.teams.team_right || {};
+        const dist = ps.posture_distribution_pct || {};
+        cardsEl.innerHTML = `
+          <div class="card-panel" style="padding:14px;">
+            <div style="font-size:11px;font-weight:800;color:#38bdf8;letter-spacing:.05em;">ORIENTAMENTO CORPO — ${tl.team_name || 'Casa'}</div>
+            <div style="display:flex;gap:18px;margin-top:8px;">
+              <div><div style="font-size:22px;font-weight:800;color:#34d399;">${tl.open_reception_pct ?? 0}%</div><div style="font-size:11px;color:#94a3b8;">Ricezione Corpo Aperto</div></div>
+              <div><div style="font-size:22px;font-weight:800;color:#f87171;">${tl.blind_side_exposure_pct ?? 0}%</div><div style="font-size:11px;color:#94a3b8;">Esposti Lato Cieco</div></div>
+              <div><div style="font-size:22px;font-weight:800;color:#fde047;">${tl.defensive_readiness_pct ?? 0}%</div><div style="font-size:11px;color:#94a3b8;">Prontezza Dif.</div></div>
+            </div>
+          </div>
+          <div class="card-panel" style="padding:14px;">
+            <div style="font-size:11px;font-weight:800;color:#f59e0b;letter-spacing:.05em;">ORIENTAMENTO CORPO — ${tr.team_name || 'Ospite'}</div>
+            <div style="display:flex;gap:18px;margin-top:8px;">
+              <div><div style="font-size:22px;font-weight:800;color:#34d399;">${tr.open_reception_pct ?? 0}%</div><div style="font-size:11px;color:#94a3b8;">Ricezione Corpo Aperto</div></div>
+              <div><div style="font-size:22px;font-weight:800;color:#f87171;">${tr.blind_side_exposure_pct ?? 0}%</div><div style="font-size:11px;color:#94a3b8;">Esposti Lato Cieco</div></div>
+              <div><div style="font-size:22px;font-weight:800;color:#fde047;">${tr.defensive_readiness_pct ?? 0}%</div><div style="font-size:11px;color:#94a3b8;">Prontezza Dif.</div></div>
+            </div>
+          </div>
+          <div class="card-panel" style="padding:14px;">
+            <div style="font-size:11px;font-weight:800;color:#a78bfa;letter-spacing:.05em;">POSTURE ATLETICHE RILEVATE</div>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:12.5px;color:#e2e8f0;">
+              <span>🛡️ Dif. Bassa: <strong>${dist.DEFENSIVE_STANCE ?? 0}%</strong></span>
+              <span>⚡ Sprint: <strong>${dist.SPRINT_LEAN ?? 0}%</strong></span>
+              <span>👁️ Eretta/Lettura: <strong>${dist.UPRIGHT_SCAN ?? 0}%</strong></span>
+              <span>⚽ Duello/Calcio: <strong>${dist.DUEL_KICK ?? 0}%</strong></span>
+            </div>
+            <div style="font-size:10.5px;color:#64748b;margin-top:6px;">Motore: ${ps.engine || 'kinematic'} • Aggiornato in ${ps.elapsed_sec ?? 0}s</div>
+          </div>`;
+      } else {
+        cardsEl.innerHTML = `<div class="card-panel" style="padding:14px;color:#94a3b8;">Seleziona una partita con Lavagna 2D per calcolare automaticamente orientamento corpo e coni ciechi.</div>`;
+      }
+    }
+
+    // 2. Vulnerability Matrix
+    const matBody = document.getElementById('coachMatrixBody');
+    if (matBody) {
+      const rows = data.vulnerability_matrix || [];
+      matBody.innerHTML = rows.length
+        ? rows.map((r) => `
+          <tr>
+            <td><strong>${r.structure}</strong></td>
+            <td><strong>${r.episodes}</strong></td>
+            <td style="color:${r.avg_severity >= 0.72 ? '#f87171' : '#fde047'};">${(r.avg_severity * 100).toFixed(0)}%</td>
+            <td>${(r.top_zones || []).map((z) => `<span style="display:inline-block;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);border-radius:6px;padding:2px 6px;margin:2px 3px 2px 0;font-size:11px;">${z.zone} <strong>${z.pct}%</strong></span>`).join('')}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="4" style="color:#94a3b8;">Nessun episodio ancora indicizzato.</td></tr>';
+    }
+
+    // 3. Per-player Posture & Blind-Side Ranking
+    const plBody = document.getElementById('coachPlayersPoseBody');
+    if (plBody) {
+      const pls = (ps && ps.players) ? ps.players : [];
+      plBody.innerHTML = pls.length
+        ? pls.slice(0, 22).map((p) => {
+          const teamDot = p.team === 'team_left' ? '#38bdf8' : '#f8fafc';
+          const blindCol = p.blind_exposed_pct >= 30 ? '#f87171' : p.blind_exposed_pct >= 18 ? '#fbbf24' : '#34d399';
+          return `
+            <tr>
+              <td><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${teamDot};margin-right:6px;"></span><strong>#${p.num} ${p.name}</strong></td>
+              <td style="color:${blindCol};font-weight:700;">${p.blind_exposed_pct}%</td>
+              <td style="color:#34d399;">${p.open_body_pct}%</td>
+              <td>${p.def_ready_pct}%</td>
+              <td style="color:#38bdf8;">${p.sprint_pct}%</td>
+            </tr>`;
+        }).join('')
+        : '<tr><td colspan="5" style="color:#94a3b8;">Nessun dato postura disponibile per questa partita.</td></tr>';
+    }
+  } catch (err) {
+    console.error('Coach Dashboard error:', err);
+  }
 }
 
 // =========================================================================
@@ -963,6 +1065,33 @@ export function initTacticalUI() {
   // Sub-tabs
   document.querySelectorAll('.tac-subtab').forEach((btn) => {
     btn.addEventListener('click', () => switchTacticalSubTab(btn.dataset.tab));
+  });
+
+  // Coach Dashboard controls
+  document.getElementById('coachMatchSelect')?.addEventListener('change', (e) => {
+    refreshCoachDashboard(e.target.value);
+  });
+  document.getElementById('btnCoachOpenBoard2d')?.addEventListener('click', () => {
+    if (_coachSelectedMatchId) openBoard2DMatch(_coachSelectedMatchId);
+  });
+  document.getElementById('btnCoachExportDataset')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const st = document.getElementById('coachExportStatus');
+    btn.disabled = true;
+    btn.textContent = '⏳ Esportazione dataset...';
+    try {
+      const res = await fetch('/api/tactical/export-undefendable-dataset', { method: 'POST' });
+      const d = await res.json();
+      if (st) {
+        st.style.display = 'block';
+        st.innerHTML = `✅ Dataset esportato: <strong>${d.breakthrough_episodes} episodi</strong> da <strong>${d.matches_done} partite</strong> (train=${d.train_episodes}, val=${d.val_episodes}) → <code>${d.zip_path || 'colab_training/undefendable_dataset.zip'}</code> (${d.zip_mb || 0} MB)`;
+      }
+      btn.textContent = '✅ Dataset Esportato!';
+      setTimeout(() => { btn.disabled = false; btn.textContent = '📦 Esporta Dataset Zone (.zip Colab)'; }, 3000);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '❌ Errore export';
+    }
   });
 
   // Playbook filters

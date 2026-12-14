@@ -15,7 +15,10 @@ from .ball_tracker_50hz import (
     render_50hz_verification_artifacts,
     track_ball_50hz_clip,
 )
+from .player_pose import enrich_board_with_kinematic_and_pose_orientation
 from .self_train_dataset import export_self_training_ball_dataset
+from .self_train_pose_dataset import export_self_training_pose_dataset
+from .undefendable_dataset import export_undefendable_spaces_dataset
 from .pipeline import reconstruct_match
 from .pitch_model import get_match_preset
 from .tactical_db import TacticalKnowledgeDB
@@ -91,6 +94,31 @@ def main() -> None:
     p_ds.add_argument("--ball-hz", type=int, choices=[25, 50], default=25, help="Tracking rate for auto-labeling (default: 25)")
     p_ds.add_argument("--max-crops", type=int, default=15000, help="Max total exported image crops (default: 15000)")
     p_ds.add_argument("--no-zip", action="store_true", help="Skip creating .zip archive")
+
+    p_ud = sub.add_parser(
+        "export-undefendable-dataset",
+        help="Export the SQLite Tactical Knowledge Base (up to 1,500+ matches) into ML/BI Undefendable Spaces CSV + NPZ + ZIP",
+    )
+    p_ud.add_argument("-o", "--output", default="colab_training/undefendable_dataset", help="Output folder")
+    p_ud.add_argument("--db", default=None, help="Optional custom Tactical SQLite DB path")
+    p_ud.add_argument("--no-zip", action="store_true", help="Skip creating .zip archive")
+
+    p_pd = sub.add_parser(
+        "export-pose-dataset",
+        help="Auto-mine 64x128 player crops with YOLO11-pose orientation + athletic posture labels for Colab training",
+    )
+    p_pd.add_argument("source", help="Folder of match videos or single video file")
+    p_pd.add_argument("-o", "--output", default="colab_training/pose_dataset", help="Output folder")
+    p_pd.add_argument("--max-matches", type=int, default=30, help="Max diverse matches to sample (default: 30)")
+    p_pd.add_argument("--frames-per-match", type=int, default=18, help="Sampled frames per match (default: 18)")
+    p_pd.add_argument("--no-zip", action="store_true", help="Skip creating .zip archive")
+
+    p_ap = sub.add_parser(
+        "analyze-pose",
+        help="Compute Body Orientation (yaw + blind-side cones) & Athletic Posture KPIs for any indexed match's 2D Board",
+    )
+    p_ap.add_argument("match_id", help="Match ID in Tactical DB (e.g., m_451ec895a3)")
+    p_ap.add_argument("--db", default=None, help="Optional custom Tactical SQLite DB path")
 
     args = parser.parse_args()
 
@@ -219,6 +247,34 @@ def main() -> None:
             progress_cb=dcb,
         )
         print("Self-Training Dataset Exported:", json.dumps(stats, indent=2))
+    elif args.cmd == "export-undefendable-dataset":
+        res = export_undefendable_spaces_dataset(
+            db_path=args.db,
+            output_dir=args.output,
+            make_zip=(not args.no_zip),
+        )
+        print("Undefendable Spaces Dataset Exported:", json.dumps({k: v for k, v in res.items() if k != "coach_matrix"}, indent=2))
+    elif args.cmd == "export-pose-dataset":
+        def pcb(pct: float, msg: str) -> None:
+            print(f"[{pct:5.1f}%] {msg}", flush=True)
+
+        res = export_self_training_pose_dataset(
+            source=args.source,
+            output_dir=args.output,
+            max_matches=args.max_matches,
+            frames_per_match=args.frames_per_match,
+            make_zip=(not args.no_zip),
+            progress_cb=pcb,
+        )
+        print("Player Pose Dataset Exported:", json.dumps(res, indent=2))
+    elif args.cmd == "analyze-pose":
+        db = TacticalKnowledgeDB(db_path=args.db)
+        board = db.load_match_board(args.match_id)
+        if board is None:
+            raise SystemExit(f"Match board not found for match_id={args.match_id}")
+        bp = db.boards_dir / f"{args.match_id}.json.gz"
+        res = enrich_board_with_kinematic_and_pose_orientation(bp)
+        print("Pose & Body Orientation Analysis:", json.dumps(res, indent=2))
 
 
 if __name__ == "__main__":

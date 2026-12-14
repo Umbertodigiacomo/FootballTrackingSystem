@@ -30,6 +30,7 @@ const b2d = {
   showCorridors: true,
   showLines: true,
   showWhatIfHeat: true,
+  showPose: true,
   showLabels: true,
   pawnSize: 'M',          // 'S' (0.78) | 'M' (1.0) | 'L' (1.28)
   activeDeadBall: null,   // {t0, t1, type, label_it} when ball is out of play
@@ -102,11 +103,28 @@ function buildPawnsAtTime(timeSec) {
   const maxPlayerStep = Math.max(8.0, 13.5 * Math.max(0.2, dtSeg));
   const maxBallStep = Math.max(16.0, 36.0 * Math.max(0.2, dtSeg));
 
+  const poseMap0 = f0.pose || {};
+  const poseMap1 = f1.pose || {};
+  const blendYaw = (pid) => {
+    const p0 = poseMap0[pid];
+    if (!p0) return { yaw: null, postureIdx: 0, blindExposed: 0 };
+    const p1 = canInterp ? poseMap1[pid] : null;
+    let yaw = p0[0];
+    if (p1) {
+      const r0 = (p0[0] * Math.PI) / 180, r1 = (p1[0] * Math.PI) / 180;
+      const cx = (1 - u) * Math.cos(r0) + u * Math.cos(r1);
+      const cy = (1 - u) * Math.sin(r0) + u * Math.sin(r1);
+      yaw = (Math.atan2(cy, cx) * 180) / Math.PI;
+    }
+    return { yaw, postureIdx: p0[1] || 0, blindExposed: p0[2] || 0 };
+  };
+
   const interpTeam = (list0, list1, teamKey, hex) => {
     const map1 = new Map();
     if (canInterp && list1) {
       for (const p of list1) map1.set(p[2], p);
     }
+    const prefix = teamKey === 'team_left' ? 'L_' : 'R_';
     const out = [];
     for (const p of list0 || []) {
       const num = p[2];
@@ -115,6 +133,7 @@ function buildPawnsAtTime(timeSec) {
       const okLerp = q && Math.hypot(q[0] - p[0], q[1] - p[1]) <= maxPlayerStep;
       const x = okLerp ? p[0] + u * (q[0] - p[0]) : p[0];
       const y = okLerp ? p[1] + u * (q[1] - p[1]) : p[1];
+      const ps = blendYaw(`${prefix}${num}`);
       out.push({
         id: `${teamKey}_${num}`,
         team: teamKey,
@@ -125,6 +144,9 @@ function buildPawnsAtTime(timeSec) {
         origX: x,
         origY: y,
         hex,
+        yaw: ps.yaw,
+        postureIdx: ps.postureIdx,
+        blindExposed: ps.blindExposed,
         isGk: false,
         isBall: false,
         isRef: false,
@@ -546,6 +568,39 @@ function renderBoard2D() {
     }
 
     const r = p.isRef ? baseRefR : basePlayerR;
+    // Directional Body Orientation Cone & Blind-Side Threat Cone (when Pose data is present!)
+    if (b2d.showPose && !p.isRef && p.yaw !== null && p.yaw !== undefined) {
+      const radYaw = (p.yaw * Math.PI) / 180;
+      // Blind-side rear threat wedge when an attacker is behind defender's shoulders!
+      if (p.blindExposed) {
+        const blindRad = radYaw + Math.PI;
+        const coneR = r + 26 * pScale;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.arc(px, py, coneR, blindRad - 0.85, blindRad + 0.85);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.20)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(248, 113, 113, 0.50)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      // Forward body-facing direction chevron on pawn rim
+      const tipX = px + Math.cos(radYaw) * (r + 5.5);
+      const tipY = py + Math.sin(radYaw) * (r + 5.5);
+      const b1X = px + Math.cos(radYaw + 0.42) * (r - 1);
+      const b1Y = py + Math.sin(radYaw + 0.42) * (r - 1);
+      const b2X = px + Math.cos(radYaw - 0.42) * (r - 1);
+      const b2Y = py + Math.sin(radYaw - 0.42) * (r - 1);
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(b1X, b1Y);
+      ctx.lineTo(b2X, b2Y);
+      ctx.closePath();
+      ctx.fillStyle = p.postureIdx === 2 ? '#38bdf8' : '#fde047';
+      ctx.fill();
+    }
+
     // Highlight halo if moved or currently dragged
     if (p.id === b2d.draggingPawnId) {
       ctx.beginPath();
@@ -1215,6 +1270,7 @@ export function initBoard2DUI() {
   document.getElementById('b2dChkHeat')?.addEventListener('change', (e) => { b2d.showWhatIfHeat = e.target.checked; renderBoard2D(); });
   document.getElementById('b2dChkCorridors')?.addEventListener('change', (e) => { b2d.showCorridors = e.target.checked; renderBoard2D(); });
   document.getElementById('b2dChkLines')?.addEventListener('change', (e) => { b2d.showLines = e.target.checked; renderBoard2D(); });
+  document.getElementById('b2dChkPose')?.addEventListener('change', (e) => { b2d.showPose = e.target.checked; renderBoard2D(); });
   document.getElementById('b2dChkLabels')?.addEventListener('change', (e) => { b2d.showLabels = e.target.checked; renderBoard2D(); });
 
   // Layout switcher (50/50 | Lavagna Grande 40/60 | Solo Lavagna Full-Screen)

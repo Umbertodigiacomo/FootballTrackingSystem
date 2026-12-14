@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from .pipeline import reconstruct_match
 from .pitch_model import get_match_preset
+from .player_pose import enrich_board_with_kinematic_and_pose_orientation
 from .tactical_db import TacticalKnowledgeDB
 from .tactical_scanner import (
     FPS_PRESETS,
@@ -29,6 +30,7 @@ from .tactical_scanner import (
     discover_match_videos,
     run_resumable_batch,
 )
+from .undefendable_dataset import export_undefendable_spaces_dataset
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -740,3 +742,98 @@ def tactical_save_bookmark(match_id: str, req: BoardBookmarkRequest) -> dict[str
 def tactical_delete_bookmark(bookmark_id: str) -> dict[str, Any]:
     ok = TACTICAL_DB.delete_board_bookmark(bookmark_id)
     return {"deleted": ok, "bookmark_id": bookmark_id}
+
+
+@app.get("/api/tactical/coach-dashboard")
+def tactical_coach_dashboard(match_id: str | None = Query(None)) -> dict[str, Any]:
+    """Executive Coach Dashboard: Formation x Undefendable-Zone Vulnerability Matrix +
+    Player Body Orientation, Blind-Side Exposure & Athletic Posture Analytics."""
+    import sqlite3
+
+    con = sqlite3.connect(str(TACTICAL_DB.db_path))
+    con.row_factory = sqlite3.Row
+    matches = [
+        dict(r)
+        for r in con.execute(
+            "SELECT match_id, match_title, video_name, team_left, team_right, duration_sec, board_path FROM matches WHERE status='done' ORDER BY created_at DESC"
+        )
+    ]
+    episodes = [
+        dict(r)
+        for r in con.execute(
+            "SELECT def_formation, block_height, zone_id, zone_name, severity, breakthrough_type FROM attack_episodes"
+        )
+    ]
+    con.close()
+
+    matrix: dict[str, dict[str, Any]] = {}
+    for ep in episodes:
+        fm = str(ep.get("def_formation") or "OTHER")
+        blk = str(ep.get("block_height") or "")
+        key = f"{fm} • {blk}" if blk else fm
+        m = matrix.setdefault(key, {"key": key, "formation": fm, "block": blk, "episodes": 0, "sev_sum": 0.0, "zones": {}})
+        m["episodes"] += 1
+        m["sev_sum"] += float(ep.get("severity") or 0.0)
+        zlbl = str(ep.get("zone_name") or ep.get("zone_id") or "Altra Zona")
+        m["zones"][zlbl] = m["zones"].get(zlbl, 0) + 1
+
+    matrix_rows = []
+    for v in sorted(matrix.values(), key=lambda x: -x["episodes"])[:12]:
+        top_z = sorted(v["zones"].items(), key=lambda kv: -kv[1])[:3]
+        matrix_rows.append(
+            {
+                "structure": v["key"],
+                "formation": v["formation"],
+                "block": v["block"],
+                "episodes": v["episodes"],
+                "avg_severity": round(v["sev_sum"] / max(1, v["episodes"]), 2),
+                "top_zones": [
+                    {"zone": zn, "count": cnt, "pct": round(100.0 * cnt / max(1, v["episodes"]), 1)}
+                    for zn, cnt in top_z
+                ],
+            }
+        )
+
+    sel_mid = match_id
+    if not sel_mid:
+        for m in matches:
+            if m.get("board_path") and Path(m["board_path"]).exists():
+                sel_mid = m["match_id"]
+                break
+
+    pose_summary = None
+    sel_match_info = None
+    if sel_mid:
+        for m in matches:
+            if m["match_id"] == sel_mid:
+                sel_match_info = m
+                break
+        bp = TACTICAL_DB.boards_dir / f"{sel_mid}.json.gz"
+        if bp.exists():
+            bd = TACTICAL_DB.load_match_board(sel_mid)
+            if bd is not None:
+                if not bd.get("pose_summary"):
+                    pose_summary = enrich_board_with_kinematic_and_pose_orientation(bp)
+                else:
+                    pose_summary = bd["pose_summary"]
+
+    return {
+        "matches_count": len(matches),
+        "episodes_count": len(episodes),
+        "matches": [
+            {"match_id": m["match_id"], "title": m.get("match_title") or m.get("video_name")}
+            for m in matches[:100]
+        ],
+        "selected_match_id": sel_mid,
+        "selected_match": sel_match_info,
+        "vulnerability_matrix": matrix_rows,
+        "pose_summary": pose_summary,
+    }
+
+
+@app.post("/api/tactical/export-undefendable-dataset")
+def tactical_export_undefendable_dataset() -> dict[str, Any]:
+    """One-click export of the SQLite Tactical Knowledge Base to ML CSV/NPZ/ZIP for Colab."""
+    out_dir = BASE_DIR / "colab_training" / "undefendable_dataset"
+    res = export_undefendable_spaces_dataset(db_path=TACTICAL_DB.db_path, output_dir=out_dir, make_zip=True)
+    return {k: v for k, v in res.items() if k != "coach_matrix"}

@@ -35,6 +35,9 @@ analysis_*/
 
 # Colab self-training datasets & training runs (keep scripts/notebook/guide, ignore generated zips & runs)
 colab_training/ball_dataset/
+colab_training/pose_dataset/
+colab_training/undefendable_dataset/
 colab_training/runs/
 colab_training/*.zip
 colab_training/extracted_dataset/
+match3d/models/yolo11n-pose.pt
