@@ -30,10 +30,13 @@ const b2d = {
   showCorridors: true,
   showLines: true,
   showWhatIfHeat: true,
-  showPose: true,
+  showPose: false,
   showLabels: true,
   pawnSize: 'M',          // 'S' (0.78) | 'M' (1.0) | 'L' (1.28)
   activeDeadBall: null,   // {t0, t1, type, label_it} when ball is out of play
+  activeSetPieceHighlight: null, // {x, y, rx, ry, label} when jumping to a Set-Piece!
+  activeSpFilter: 'ALL',
+  _lastCueIdx: -1,
   rafId: null,
   padL: 34,
   padR: 34,
@@ -497,7 +500,39 @@ function renderBoard2D() {
     ctx.restore();
   }
 
-  // 7b. Smooth Ball Comet Trail (last ~1.4s of pass/dribble motion, hidden if coach moved ball)
+  // 7b. Set-Piece Highlight Target Zone (when jumping to a Corner / Free Kick / Goal Kick / Throw-In!)
+  if (b2d.activeSetPieceHighlight) {
+    const hz = b2d.activeSetPieceHighlight;
+    const hcx = toX(hz.x), hcy = toY(hz.y);
+    const hrx = Math.max(24, (hz.rx / PITCH_L) * pw);
+    const hry = Math.max(20, (hz.ry / PITCH_W) * ph);
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(hcx, hcy, hrx, hry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+    ctx.fill();
+    ctx.setLineDash([7, 4]);
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (hz.label) {
+      ctx.font = '800 11px Inter, system-ui, sans-serif';
+      const lw = ctx.measureText(hz.label).width;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
+      ctx.fillRect(hcx - lw / 2 - 7, hcy - hry - 22, lw + 14, 18);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(hcx - lw / 2 - 7, hcy - hry - 22, lw + 14, 18);
+      ctx.fillStyle = '#fde047';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(hz.label, hcx, hcy - hry - 13);
+    }
+    ctx.restore();
+  }
+
+  // 7c. Smooth Ball Comet Trail (last ~1.4s of pass/dribble motion, hidden if coach moved ball)
   if (b2d.ballTrail && b2d.ballTrail.length >= 2 && !b2d.pawnsModified) {
     ctx.save();
     for (let k = 1; k < b2d.ballTrail.length; k++) {
@@ -802,6 +837,7 @@ function syncFromTime(t, forceRebuildPawns = false) {
     if (forceRebuildPawns) b2d.pawnsModified = false;
     updateFormationBadge(frameInfo);
   }
+  updateLiveTacticalPanel(t);
   renderBoard2D();
 }
 
@@ -844,8 +880,9 @@ function togglePlayPause() {
   const video = document.getElementById('b2dVideo');
   if (!video) return;
   if (video.paused) {
-    // Resuming play clears temporary dragged offsets so live sync is exact
+    // Resuming play clears temporary dragged offsets & set-piece highlight so live sync is exact
     b2d.pawnsModified = false;
+    b2d.activeSetPieceHighlight = null;
     b2d.isPaused = false;
     video.play().catch(() => {});
   } else {
@@ -902,6 +939,9 @@ export async function openBoard2DMatch(matchId, seekSec = null, fromBundleName =
   b2d.drawings = [];
   b2d.undoStack = [];
   b2d.pawnsModified = false;
+  b2d.activeSetPieceHighlight = null;
+  b2d.activeSpFilter = 'ALL';
+  b2d._lastCueIdx = -1;
   b2d.isPaused = true;
 
   const meta = data.meta || {};
@@ -932,6 +972,9 @@ export async function openBoard2DMatch(matchId, seekSec = null, fromBundleName =
   }
   updateModeStatusPill();
   renderBoardTimelineMarkers();
+  renderMatchSummaryBox();
+  renderSetPiecesPanel('ALL');
+  updateLiveTacticalPanel(startT, true);
   renderBoardEpisodesList();
   renderBoardBookmarksList();
   populateBoardMatchDropdown();
@@ -961,11 +1004,126 @@ function renderBoardTimelineMarkers() {
     const pct = Math.max(0, Math.min(100, (ep.t_start / dur) * 100));
     dots.push(`<span class="b2d-dot ep" style="left:${pct}%" title="⚡ ${fmtClock(ep.t_start)} — ${ep.zone_name}"></span>`);
   }
+  for (const sp of b2d.board.insights?.set_pieces || []) {
+    const pct = Math.max(0, Math.min(100, (sp.t_kick / dur) * 100));
+    dots.push(`<span class="b2d-dot sp" style="left:${pct}%;background:#fde047;box-shadow:0 0 6px #facc15;" title="${sp.icon} ${fmtClock(sp.t_kick)} — ${sp.label_it}"></span>`);
+  }
   for (const bm of b2d.board.bookmarks || []) {
     const pct = Math.max(0, Math.min(100, (bm.time_sec / dur) * 100));
     dots.push(`<span class="b2d-dot bm" style="left:${pct}%" title="🔖 ${fmtClock(bm.time_sec)} — ${bm.title}"></span>`);
   }
   wrap.innerHTML = dots.join('');
+}
+
+// =========================================================================
+// LIVE TACTICAL SUGGESTIONS & FOCUS PALLE INATTIVE (SET-PIECES) PANELS
+// =========================================================================
+function updateLiveTacticalPanel(tSec, force = false) {
+  const cues = b2d.board?.insights?.live_cues || [];
+  if (!cues.length) return;
+  let idx = cues.findIndex((c) => tSec >= c.t0 && tSec <= c.t1);
+  if (idx < 0) {
+    idx = cues.reduce((best, c, i) => (Math.abs(c.t0 - tSec) < Math.abs(cues[best].t0 - tSec) ? i : best), 0);
+  }
+  if (!force && idx === b2d._lastCueIdx) return;
+  b2d._lastCueIdx = idx;
+  const c = cues[idx];
+
+  const badge = document.getElementById('b2dLivePhaseBadge');
+  if (badge) {
+    badge.textContent = `${c.phase} · ${fmtClock(tSec)}`;
+    badge.style.background = c.phase_kind === 'set_piece' ? 'rgba(250,204,21,0.22)' : (c.phase_kind === 'attack' ? 'rgba(239,68,68,0.22)' : 'rgba(14,165,233,0.22)');
+    badge.style.color = c.phase_kind === 'set_piece' ? '#fde047' : (c.phase_kind === 'attack' ? '#fca5a5' : '#7dd3fc');
+  }
+
+  const mRow = document.getElementById('b2dLiveMetricsRow');
+  if (mRow && c.metrics) {
+    const pills = [];
+    if (c.metrics.def_form) pills.push(`🛡️ ${c.metrics.def_form}`);
+    if (c.metrics.block_h) pills.push(c.metrics.block_h);
+    if (c.metrics.gap_dm) pills.push(`Gap Dif–Cen: ${c.metrics.gap_dm}m`);
+    if (c.metrics.block_width) pills.push(`Ampiezza: ${c.metrics.block_width}m`);
+    if (c.metrics.depth_behind) pills.push(`Profondità: ${c.metrics.depth_behind}m`);
+    if (c.metrics.overload) pills.push(`Zona Palla: ${c.metrics.overload}`);
+    mRow.innerHTML = pills
+      .map((p) => `<span style="padding:3px 8px;border-radius:999px;font-size:11.5px;background:rgba(30,41,59,0.9);border:1px solid rgba(148,163,184,0.24);color:#cbd5e1;">${p}</span>`)
+      .join('');
+  }
+
+  const hl = document.getElementById('b2dLiveHeadline');
+  if (hl) hl.textContent = c.headline || '—';
+
+  const ul = document.getElementById('b2dLiveBullets');
+  if (ul) {
+    ul.innerHTML = (c.bullets || []).map((b) => `<li>${b}</li>`).join('');
+  }
+}
+
+function renderMatchSummaryBox() {
+  const box = document.getElementById('b2dMatchSummaryBox');
+  if (!box) return;
+  const summ = b2d.board?.insights?.summary;
+  if (!summ) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'block';
+  const vulns = (summ.top_vulnerabilities || []).map((v) => `<strong>${v.label}</strong> (${v.windows} fasi)`).join(' · ');
+  const forms = (summ.dominant_structures || []).map((f) => f.label).join(' · ');
+  box.innerHTML = `
+    <div style="margin-bottom:4px;"><strong style="color:#38bdf8;">📌 Sintesi Partita — Principali Spazi Ricorrenti:</strong> ${vulns || 'In analisi'}</div>
+    <div><strong style="color:#cbd5e1;">🧱 Strutture più frequenti:</strong> ${forms || '—'}</div>
+  `;
+}
+
+function renderSetPiecesPanel(filterType = 'ALL') {
+  b2d.activeSpFilter = filterType;
+  const listEl = document.getElementById('b2dSetPiecesList');
+  const cntEl = document.getElementById('b2dSpCountBadge');
+  const allSp = b2d.board?.insights?.set_pieces || [];
+
+  if (cntEl) cntEl.textContent = `${allSp.length} rilevate`;
+  document.querySelectorAll('.b2d-sp-filter').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.sp === filterType);
+  });
+
+  if (!listEl) return;
+  const filtered = filterType === 'ALL' ? allSp : allSp.filter((sp) => sp.type === filterType);
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="empty-note">${allSp.length ? 'Nessuna palla inattiva di questo tipo in questa clip.' : 'Nessuna palla inattiva rilevata (usa il Ball Tracking 25 Hz Pro per il rilevamento automatico di Corner, Punizioni e Rimesse!).'}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map(
+      (sp) => `
+      <div class="ep-card b2d-sp-jump" data-spid="${sp.id}" style="border-left:3px solid #fde047;">
+        <div class="ep-hdr">
+          <span class="ep-time">${sp.icon} ${fmtClock(sp.t_kick)}</span>
+          <span class="ep-badge" style="background:rgba(250,204,21,0.16);color:#fde047;">${sp.label_it}</span>
+          <span style="margin-left:auto;font-size:11px;color:#94a3b8;">${sp.marking_style || ''}</span>
+        </div>
+        <div style="font-weight:700;font-size:12.5px;color:#f8fafc;margin:4px 0;">${sp.headline}</div>
+        <div class="ep-desc" style="color:#cbd5e1;">${(sp.advice || []).join('<br/>')}</div>
+      </div>
+    `
+    )
+    .join('');
+
+  listEl.querySelectorAll('.b2d-sp-jump').forEach((card) => {
+    card.addEventListener('click', () => {
+      const sp = allSp.find((x) => x.id === card.dataset.spid);
+      if (!sp) return;
+      const video = document.getElementById('b2dVideo');
+      video.pause();
+      b2d.isPaused = true;
+      video.currentTime = sp.t_jump;
+      b2d.drawings = [];
+      b2d.activeSetPieceHighlight = sp.highlight_zone || null;
+      syncFromTime(sp.t_jump, true);
+      updateModeStatusPill();
+    });
+  });
 }
 
 function renderBoardEpisodesList() {
@@ -1310,7 +1468,13 @@ export function initBoard2DUI() {
   document.getElementById('b2dClearDrawBtn')?.addEventListener('click', () => {
     pushUndoSnapshot();
     b2d.drawings = [];
+    b2d.activeSetPieceHighlight = null;
     renderBoard2D();
+  });
+
+  // Set-Piece filter pills
+  document.querySelectorAll('.b2d-sp-filter').forEach((btn) => {
+    btn.addEventListener('click', () => renderSetPiecesPanel(btn.dataset.sp || 'ALL'));
   });
   document.getElementById('b2dExportPngBtn')?.addEventListener('click', exportSplitScreenPng);
 

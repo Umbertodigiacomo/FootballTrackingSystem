@@ -363,6 +363,9 @@ def analyze_match_for_tactical_db(
     detector: NeuralFootballDetector | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
     stop_event: threading.Event | None = None,
+    start_sec: float = 0.0,
+    clip_duration_sec: float | None = None,
+    zones_only: bool = False,
 ) -> dict[str, Any]:
     """Single-pass broadcast-safe tactical scanner extracting Defensive Structures, Zone Indifendibili & Attack Episodes."""
     t0 = time.time()
@@ -381,10 +384,16 @@ def analyze_match_for_tactical_db(
     cap.release()
 
     duration_sec = total_src / max(src_fps, 1.0)
+    f_start = max(0, int(round(max(0.0, float(start_sec)) * src_fps)))
+    if clip_duration_sec is not None and float(clip_duration_sec) > 0:
+        f_end = min(total_src, int(round((max(0.0, float(start_sec)) + float(clip_duration_sec)) * src_fps)))
+    else:
+        f_end = total_src
+    span_frames = max(1, f_end - f_start)
     fps = float(np.clip(fps, 0.25, 5.0))
     stride = max(1, int(round(src_fps / fps)))
     eff_fps = src_fps / stride
-    expected_steps = max(1, total_src // stride)
+    expected_steps = max(1, span_frames // stride)
 
     imgsz = int(qcfg["imgsz"])
     tile_grid = qcfg.get("tile_grid")
@@ -414,7 +423,9 @@ def analyze_match_for_tactical_db(
     h_tracker.sift_every = int(qcfg["sift_every"])
 
     cap = cv2.VideoCapture(vpath)
-    src_i = 0
+    if f_start > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, f_start)
+    src_i = f_start
     s_i = 0
     prev_hist: np.ndarray | None = None
     segment_id = 0
@@ -425,13 +436,13 @@ def analyze_match_for_tactical_db(
     valid_flags: list[bool] = []
 
     report(15.0, f"Scansione tattica broadcast-safe @ {eff_fps:.2f} fps ({expected_steps} frame)...")
-    while True:
+    while src_i < f_end:
         if stop_event is not None and stop_event.is_set():
             cap.release()
             raise InterruptedError("Batch paused by user")
         if not cap.grab():
             break
-        if src_i % stride == 0:
+        if (src_i - f_start) % stride == 0:
             ok, frame_full = cap.retrieve()
             if not ok or frame_full is None:
                 break
@@ -666,23 +677,25 @@ def analyze_match_for_tactical_db(
             }
         )
 
-    board_2d = {
-        "meta": {
-            "match_title": title,
-            "video_path": vpath,
-            "video_name": Path(vpath).name,
-            "team_left": tl_name,
-            "team_right": tr_name,
-            "team_left_hex": tl_hex,
-            "team_right_hex": tr_hex,
-            "gk_left_hex": preset["team_left"]["gk_hex"] if preset else "#22C55E",
-            "gk_right_hex": preset["team_right"]["gk_hex"] if preset else "#F97316",
-            "duration_sec": round(duration_sec, 2),
-            "fps": round(eff_fps, 3),
-            "halftime_sec": round(sampled_meta[halftime_frame][1], 2) if (halftime_frame is not None and halftime_frame < len(sampled_meta)) else None,
-        },
-        "frames": board_frames,
-    }
+    board_2d = None
+    if not zones_only:
+        board_2d = {
+            "meta": {
+                "match_title": title,
+                "video_path": vpath,
+                "video_name": Path(vpath).name,
+                "team_left": tl_name,
+                "team_right": tr_name,
+                "team_left_hex": tl_hex,
+                "team_right_hex": tr_hex,
+                "gk_left_hex": preset["team_left"]["gk_hex"] if preset else "#22C55E",
+                "gk_right_hex": preset["team_right"]["gk_hex"] if preset else "#F97316",
+                "duration_sec": round(duration_sec, 2),
+                "fps": round(eff_fps, 3),
+                "halftime_sec": round(sampled_meta[halftime_frame][1], 2) if (halftime_frame is not None and halftime_frame < len(sampled_meta)) else None,
+            },
+            "frames": board_frames,
+        }
 
     elapsed = round(time.time() - t0, 2)
     report(100.0, f"Completato in {elapsed:.1f}s ({len(tactical_frames)} frame tattici, {len(profiles)} moduli, {len(episodes)} episodi)")
@@ -927,6 +940,7 @@ def run_resumable_batch(
     force: bool = False,
     resume_batch_id: str | None = None,
     recursive: bool = False,
+    zones_only: bool = False,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -1027,13 +1041,15 @@ def run_resumable_batch(
                 detector=shared_det,
                 progress_cb=_match_cb,
                 stop_event=stop_event,
+                zones_only=zones_only,
             )
             db.save_match_analysis(analysis, batch_id=batch_id, batch_index=idx + 1, is_opponent_scout=False)
             done_hashes.add(vhash)
             completed += 1
             newly_processed += 1
             proc_times.append(time.time() - t_m0)
-            msg = f"[{idx + 1}/{total} • {qcfg['id'].upper()}{eta_str}] Salvata (DB + Lavagna 2D): {Path(vpath).name} ({len(analysis['structure_profiles'])} moduli, {len(analysis['attack_episodes'])} episodi)"
+            mode_lbl = "Solo Zone Indifendibili" if zones_only else "DB + Lavagna 2D"
+            msg = f"[{idx + 1}/{total} • {qcfg['id'].upper()}{eta_str}] Salvata ({mode_lbl}): {Path(vpath).name} ({len(analysis['structure_profiles'])} moduli, {len(analysis['attack_episodes'])} episodi)"
             db.update_batch_progress(batch_id, idx + 1, completed, failed, status="running", last_message=msg)
         except InterruptedError:
             db.update_batch_progress(batch_id, idx, completed, failed, status="paused", last_message=f"In pausa alla partita {idx + 1}/{total} (dati precedenti salvati)")

@@ -40,9 +40,9 @@
           and renders an interactive 3D stadium you can explore from any player's eyes or any tripod point.
         </p>
         <div class="hero-ctas">
-          <a href="#uploadSection" class="btn btn-primary btn-lg">⬆️ Upload & Reconstruct a Match</a>
-          <button id="btnHeroOpenTactical" class="btn btn-accent btn-lg">🎯 Zone Indifendibili & Scouting</button>
-          <button id="btnHeroOpenLatest" class="btn btn-secondary btn-lg">🏟️ Open 3D Studio</button>
+          <button id="btnHeroExtract2D" class="btn btn-primary btn-lg">📋 Estrai Lavagna 2D (Singola Partita)</button>
+          <button id="btnHeroOpenTactical" class="btn btn-accent btn-lg">🎯 Database 1.500 Partite (Zone Indifendibili)</button>
+          <button id="btnHeroOpenLatest" class="btn btn-secondary btn-lg">🏟️ 3D Studio</button>
         </div>
         <div class="hero-badges">
           <div class="h-badge">📐 Automatic FIFA 105×68m Calibration</div>
@@ -264,6 +264,105 @@
             <div>
               <strong>Tactical Overlays & Playback</strong>
               <p><kbd>Space</kbd> play/pause • <kbd>Esc</kbd> return to Free Orbit • Toggle Voronoi Pitch Control, Offside Lines, 3D Pass Network, Ball Arc, Run Trails, and Synced Source Video PiP.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SUB-TAB 5: TEST LIVE OMNIPITCH END-TO-END (1 MODELLO UNICO: GIOCATORI + 17 KEYPOINT POSTURA + PALLA) -->
+      <section id="tacPanelOmnipitch" class="tac-panel" style="display:none;">
+        <div class="card-panel">
+          <div class="panel-header" style="flex-wrap:wrap;gap:10px;">
+            <div>
+              <h2>⚡ Test Live OmniPitch AI — 1 Modello Unico End-to-End</h2>
+              <p class="panel-sub">Carica o seleziona una nuova partita: il modello addestrato su Google Colab rileva in un colpo solo tutti i <strong>giocatori</strong>, gli <strong>scheletri a 17 keypoint (postura &amp; orientamento corpo)</strong> e il <strong>pallone</strong>!</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span id="omniModelBadge" class="h-badge">⏳ Verifica modello...</span>
+              <div class="source-tabs">
+                <button class="stab active" id="tabOmniLocal">📁 Video su Disco / Downloads</button>
+                <button class="stab" id="tabOmniUpload">⬆️ Carica Video</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="upload-grid">
+            <div class="upload-col">
+              <div id="panelOmniLocal">
+                <div class="form-group">
+                  <label>Video già nel Workspace</label>
+                  <select id="omniLocalSelect" class="ctrl-select full-w"></select>
+                </div>
+                <div class="form-group" style="margin-top:10px;">
+                  <label>Oppure incolla il percorso del file appena scaricato (es. in Downloads)</label>
+                  <input type="text" id="omniCustomPath" class="ctrl-input" placeholder="/Users/reus3111/Downloads/nuova_partita.mp4" />
+                </div>
+                <p class="field-hint">Tip: su Mac puoi trascinare il file dal Finder dentro il terminale o fare Cmd+Opt+C nel Finder per copiare subito il percorso esatto.</p>
+              </div>
+              <div id="panelOmniUpload" style="display:none;">
+                <div id="omniDropZone" class="dropzone" style="padding:26px;">
+                  <input type="file" id="omniFileInput" accept="video/*,.mp4,.webm,.mkv,.mov,.avi" hidden />
+                  <div class="dz-icon">⚡</div>
+                  <div class="dz-title" id="omniFileLabel">Trascina qui la nuova partita o clicca per scegliere</div>
+                  <div class="dz-formats">MP4, MKV, WEBM, MOV • Funziona su qualsiasi telecamera e colore maglie/pallone</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="config-col">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Secondo di Inizio (sec)</label>
+                  <input type="number" id="omniStartSec" class="ctrl-input" value="60" min="0" step="5" />
+                </div>
+                <div class="form-group">
+                  <label>Durata Clip Test (sec)</label>
+                  <input type="number" id="omniDurationSec" class="ctrl-input" value="12" min="2" max="120" step="2" />
+                </div>
+                <div class="form-group">
+                  <label>FPS</label>
+                  <select id="omniFpsSelect" class="ctrl-select full-w">
+                    <option value="25" selected>25 fps (Fluido Pro)</option>
+                    <option value="12.5">12.5 fps (2× Più Veloce)</option>
+                  </select>
+                </div>
+              </div>
+              <button id="btnStartOmniTest" class="btn btn-primary btn-lg full-w" style="margin-top:10px;">⚡ Lancia Test OmniPitch End-to-End</button>
+              <p class="field-hint" style="margin-top:8px;">Su Mac M1 Pro 12s a 25 fps (~300 frame) richiedono ~35–45 secondi e generano sia il video annotato riproducibile qui sotto sia la griglia HD 6-frame.</p>
+            </div>
+          </div>
+
+          <div id="omniProgressCard" class="pipeline-progress" style="display:none;margin-top:16px;">
+            <div class="pp-header">
+              <strong>Analisi OmniPitch End-to-End in corso...</strong>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <strong id="omniPct" class="hp-pct">0%</strong>
+                <button id="btnStopOmniTest" class="btn btn-secondary btn-sm" style="border-color:rgba(248,113,113,0.5);color:#fca5a5;">🛑 Ferma Analisi</button>
+              </div>
+            </div>
+            <div class="prog-track big"><div class="prog-fill" id="omniFill"></div></div>
+            <div id="omniMsg" class="prog-msg">Inizializzazione modello...</div>
+          </div>
+        </div>
+
+        <div id="omniResultsWrap" class="card-panel" style="display:none;margin-top:16px;">
+          <div class="panel-header">
+            <div>
+              <h3>🎬 Risultato Test OmniPitch End-to-End</h3>
+              <p class="panel-sub" id="omniResMeta"></p>
+            </div>
+          </div>
+          <div id="omniKpiRow" class="tac-kpi-row" style="margin-bottom:14px;"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;">
+            <div>
+              <h4 style="margin-bottom:8px;">▶️ Video Annotato (Box + 17-kpt Postura + Palla + Zoom 5×)</h4>
+              <video id="omniResultVideo" controls playsinline style="width:100%;border-radius:10px;background:#000;border:1px solid rgba(148,163,184,0.22);"></video>
+            </div>
+            <div>
+              <h4 style="margin-bottom:8px;">🖼️ Griglia Ispezione 6-Frame HD</h4>
+              <a id="omniResultGridLink" href="#" target="_blank">
+                <img id="omniResultGrid" alt="OmniPitch QA Grid" style="width:100%;border-radius:10px;border:1px solid rgba(148,163,184,0.22);" />
+              </a>
             </div>
           </div>
         </div>
@@ -504,13 +603,176 @@
       <!-- Live Knowledge Base KPI Strip -->
       <div class="tac-kpi-row" id="tacKpiRow"></div>
 
-      <!-- 4 Tactical Mode Sub-Tabs -->
+      <!-- Tactical Mode Sub-Tabs (Friend Production Layout: 2D Board Extractor + Zone DB 1500 Matches) -->
       <div class="tac-subtabs">
-        <button class="tac-subtab active" data-tab="playbook">🧩 Playbook Moduli (4-4-2, 5-4-1, 4-3-3...)</button>
-        <button class="tac-subtab" data-tab="coach">📊 Dashboard Allenatore & Postura</button>
+        <button class="tac-subtab" data-tab="extract2d">📋 Estrai Lavagna 2D (Singola Partita)</button>
+        <button class="tac-subtab active" data-tab="playbook">🧩 Playbook Moduli (4-4-2, 5-4-1...)</button>
+        <button class="tac-subtab" data-tab="batch">📚 Database 1.500 Partite (Solo Zone)</button>
         <button class="tac-subtab" data-tab="scout">🔍 Scouting Nuovo Avversario</button>
-        <button class="tac-subtab" data-tab="batch">📚 Database & Batch Resumable</button>
+        <button class="tac-subtab" data-tab="coach" style="opacity:0.78;">📊 Dashboard Avanzata</button>
+        <button class="tac-subtab" data-tab="omnipitch" style="opacity:0.78;">⚡ Lab OmniPitch</button>
       </div>
+
+      <!-- SUB-TAB 0: ESTRAZIONE LAVAGNA 2D SINGOLA PARTITA (PLAYER + BALL TRACKING PRO SENZA POSTURA + PALLE INATTIVE) -->
+      <section id="tacPanelExtract2d" class="tac-panel" style="display:none;">
+        <div class="card-panel">
+          <div class="panel-header" style="flex-wrap:wrap;gap:10px;">
+            <div>
+              <h2>📋 Estrai Lavagna 2D su Singola Partita (Solo Giocatori + Ball Tracking Pro)</h2>
+              <p class="panel-sub">Usa il motore verificato su Man City–Tottenham (<strong>Player Tracking + Ball Tracking 25/50 Hz con modello dedicato</strong>, senza postura) e genera automaticamente <strong>Lavagna 2D interattiva</strong>, <strong>Suggerimenti Tattici Live</strong> e <strong>Focus Palle Inattive</strong> (Corner, Punizioni, Rimesse).</p>
+            </div>
+            <div class="source-tabs">
+              <button class="stab active" id="tabEx2dLocal">📁 File su Disco (Consigliato Windows)</button>
+              <button class="stab" id="tabEx2dUpload">⬆️ Carica Video</button>
+            </div>
+          </div>
+
+          <!-- 4 One-Click Presets with Exact Estimated Times (Windows RTX vs CPU) -->
+          <div style="margin:12px 0 14px;">
+            <label style="display:block;font-size:12px;font-weight:700;color:#94a3b8;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.04em;">1. Scegli Profilo di Estrazione (con tempi stimati per 90 minuti su Windows RTX / CPU)</label>
+            <div id="ex2dPresetGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
+              <button type="button" class="ex2d-preset-card" data-preset="fast_base" style="text-align:left;padding:12px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.7);color:#e2e8f0;cursor:pointer;">
+                <div style="font-weight:800;font-size:13.5px;color:#38bdf8;">⚡ Test Rapido (Base)</div>
+                <div style="font-size:11.5px;color:#94a3b8;margin-top:3px;">YOLO11n · 1.5 fps · Palla Base</div>
+                <div style="font-size:11.5px;color:#34d399;margin-top:6px;font-weight:700;">⏱ 90m: ~3 min (RTX) · ~18 min (CPU)</div>
+              </button>
+              <button type="button" class="ex2d-preset-card active" data-preset="pro_25hz" style="text-align:left;padding:12px;border-radius:10px;border:2px solid #38bdf8;background:rgba(14,165,233,0.14);color:#e2e8f0;cursor:pointer;">
+                <div style="font-weight:800;font-size:13.5px;color:#fde047;">🎯 Pro Consigliato — Modello City-Tot</div>
+                <div style="font-size:11.5px;color:#cbd5e1;margin-top:3px;">YOLO11s · 2.0 fps · <strong>Palla 25 Hz Pro + Rimesse</strong></div>
+                <div style="font-size:11.5px;color:#34d399;margin-top:6px;font-weight:700;">⏱ 90m: ~12 min (RTX) · ~30 min (Mac) · ~65 min (CPU)</div>
+              </button>
+              <button type="button" class="ex2d-preset-card" data-preset="patches_25hz" style="text-align:left;padding:12px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.7);color:#e2e8f0;cursor:pointer;">
+                <div style="font-weight:800;font-size:13.5px;color:#a78bfa;">🧩 Alta Precisione Patch 3×2 + 25 Hz</div>
+                <div style="font-size:11.5px;color:#94a3b8;margin-top:3px;">SAHI 3×2 640px · 2.5 fps · Palla 25 Hz Pro</div>
+                <div style="font-size:11.5px;color:#fbbf24;margin-top:6px;font-weight:700;">⏱ 90m: ~20 min (RTX) · ~48 min (Mac)</div>
+              </button>
+              <button type="button" class="ex2d-preset-card" data-preset="ultra_50hz" style="text-align:left;padding:12px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.7);color:#e2e8f0;cursor:pointer;">
+                <div style="font-weight:800;font-size:13.5px;color:#f472b6;">🔬 Ultra Massima 50 Hz Native</div>
+                <div style="font-size:11.5px;color:#94a3b8;margin-top:3px;">SAHI 3×2 800px · 3.0 fps · Palla 50 Hz Ultra</div>
+                <div style="font-size:11.5px;color:#fb923c;margin-top:6px;font-weight:700;">⏱ 90m: ~35 min (RTX) · ~80 min (Mac)</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="upload-grid">
+            <div class="upload-col">
+              <div id="panelEx2dLocal">
+                <div class="form-group">
+                  <label>Video già nel Workspace</label>
+                  <select id="ex2dLocalSelect" class="ctrl-select full-w"></select>
+                </div>
+                <div class="form-group" style="margin-top:10px;">
+                  <label>Oppure incolla il percorso del file sul PC (es. Hard Disk esterno Windows)</label>
+                  <input type="text" id="ex2dCustomPath" class="ctrl-input" placeholder="Es. E:\Partite\SerieA\Inter_Juventus.mp4" />
+                </div>
+              </div>
+              <div id="panelEx2dUpload" style="display:none;">
+                <div id="ex2dDropZone" class="dropzone" style="padding:24px;">
+                  <input type="file" id="ex2dFileInput" accept="video/*,.mp4,.webm,.mkv,.mov,.avi" hidden />
+                  <div class="dz-icon">📋</div>
+                  <div class="dz-title" id="ex2dFileLabel">Trascina qui la partita o clicca per scegliere</div>
+                  <div class="dz-formats">MP4, MKV, WEBM, MOV • Tactical Cam o Broadcast TV</div>
+                </div>
+              </div>
+
+              <div class="form-row" style="margin-top:10px;">
+                <div class="form-group">
+                  <label>Squadra Sinistra 1° T (opzionale)</label>
+                  <input type="text" id="ex2dTeamLeft" class="ctrl-input" placeholder="Es. Manchester City / Casa" />
+                </div>
+                <div class="form-group">
+                  <label>Squadra Destra 1° T (opzionale)</label>
+                  <input type="text" id="ex2dTeamRight" class="ctrl-input" placeholder="Es. Tottenham / Ospite" />
+                </div>
+              </div>
+            </div>
+
+            <div class="config-col">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Modello Giocatori</label>
+                  <select id="ex2dQuality" class="ctrl-select full-w">
+                    <option value="fast">⚡ Veloce — YOLO11n 1280px</option>
+                    <option value="high" selected>🎯 Alta Precisione — YOLO11s 1280px</option>
+                    <option value="patches">🧩 Patch SAHI 3×2 (640px)</option>
+                    <option value="ultra">🔬 Patch SAHI 3×2 Ultra (800px)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>FPS Giocatori</label>
+                  <select id="ex2dFps" class="ctrl-select full-w">
+                    <option value="1.0">1.0 fps (Veloce)</option>
+                    <option value="1.5">1.5 fps</option>
+                    <option value="2.0" selected>2.0 fps (Consigliato)</option>
+                    <option value="2.5">2.5 fps (Fluido Pro)</option>
+                    <option value="3.0">3.0 fps (Alto)</option>
+                    <option value="5.0">5.0 fps (Ultra)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Motore Ball Tracking (senza postura!)</label>
+                  <select id="ex2dBallMode" class="ctrl-select full-w">
+                    <option value="base">Base (solo tracking veloce)</option>
+                    <option value="25hz" selected>⚽ 25 Hz Pro — Modello City-Tottenham (Consigliato!)</option>
+                    <option value="50hz">🚀 50 Hz Ultra — Nativo 50 fps + Parabole 3D</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Porzione Partita da Estrarre</label>
+                  <select id="ex2dDurationPreset" class="ctrl-select full-w">
+                    <option value="240">⏱ Clip Test 4 minuti (~35s su RTX!)</option>
+                    <option value="900">⏱ Clip 15 minuti</option>
+                    <option value="2700">⏱ Un Tempo (45 minuti)</option>
+                    <option value="0" selected>🏟️ Tutta la Partita (90+ min)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Inizio Clip (sec — 0 = dall'inizio)</label>
+                  <input type="number" id="ex2dStartSec" class="ctrl-input" value="0" min="0" step="10" />
+                </div>
+                <div class="form-group">
+                  <label>Preset Colori</label>
+                  <select id="ex2dPreset" class="ctrl-select full-w">
+                    <option value="auto" selected>Auto-Detect colori maglia (Qualsiasi Partita)</option>
+                    <option value="mci_tot_2022">Man City vs Tottenham 2022</option>
+                    <option value="ucl_2022">Liverpool vs Real Madrid UCL 2022</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Dynamic Live Estimated Time Box -->
+              <div id="ex2dEtaBox" style="padding:10px 12px;border-radius:10px;background:rgba(14,165,233,0.10);border:1px solid rgba(56,189,248,0.30);font-size:12.5px;color:#e0f2fe;margin:8px 0 12px;">
+                ⏱ <strong>Tempo stimato:</strong> calcolo...
+              </div>
+
+              <button id="btnStartEx2d" class="btn btn-primary btn-lg full-w">📋 Estrai Lavagna 2D + Suggerimenti &amp; Palle Inattive</button>
+            </div>
+          </div>
+
+          <div id="ex2dProgressCard" class="pipeline-progress" style="display:none;margin-top:16px;">
+            <div class="pp-header">
+              <strong>Estrazione Lavagna 2D in corso...</strong>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <strong id="ex2dPct" class="hp-pct">0%</strong>
+                <button id="btnStopEx2d" class="btn btn-secondary btn-sm" style="border-color:rgba(248,113,113,0.5);color:#fca5a5;">🛑 Ferma</button>
+              </div>
+            </div>
+            <div class="prog-track big"><div class="prog-fill" id="ex2dFill"></div></div>
+            <div id="ex2dMsg" class="prog-msg">Inizializzazione...</div>
+          </div>
+
+          <div id="ex2dDoneBanner" style="display:none;margin-top:14px;padding:14px 16px;border-radius:12px;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.45);align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+            <div id="ex2dDoneText" style="font-size:13.5px;color:#ecfdf5;"></div>
+            <button id="btnOpenExtractedBoard" class="btn btn-accent btn-lg">📋 Apri Lavagna 2D Interattiva (+ Suggerimenti &amp; Palle Inattive)</button>
+          </div>
+        </div>
+      </section>
 
       <!-- SUB-TAB 1: PLAYBOOK MODULI -->
       <section id="tacPanelPlaybook" class="tac-panel">
@@ -739,12 +1001,16 @@
             </div>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:10px;">
-            <label class="chk-inline"><input type="checkbox" id="batchRecursive" /> Scansiona anche sottocartelle</label>
+            <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+              <label class="chk-inline"><input type="checkbox" id="batchZonesOnly" checked /> <strong>⚡ Solo Zone Indifendibili &amp; Pattern d'Attacco</strong> (consigliato per 1.500 partite: risparmia GB e tempo)</label>
+              <label class="chk-inline"><input type="checkbox" id="batchRecursive" checked /> Scansiona anche sottocartelle</label>
+            </div>
             <div style="display:flex;gap:10px;">
               <button id="btnPauseBatch" class="btn btn-secondary" style="display:none;">⏸️ Pausa Sicura (salva stato)</button>
-              <button id="btnStartBatch" class="btn btn-primary">🚀 Avvia / Riprendi Indicizzazione Batch</button>
+              <button id="btnStartBatch" class="btn btn-primary">🚀 Avvia / Riprendi Indicizzazione Database</button>
             </div>
           </div>
+          <div id="batchEtaStrip" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.72);border:1px solid rgba(56,189,248,0.28);font-size:12.5px;color:#cbd5e1;"></div>
           <div id="batchFolderPreview" class="folder-preview" style="display:none;"></div>
 
           <div id="batchProgressCard" class="pipeline-progress" style="display:none;margin-top:14px;">
@@ -849,6 +1115,105 @@
                 </thead>
                 <tbody id="coachPlayersPoseBody"></tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SUB-TAB 5: TEST LIVE OMNIPITCH END-TO-END (1 MODELLO UNICO: GIOCATORI + 17 KEYPOINT POSTURA + PALLA) -->
+      <section id="tacPanelOmnipitch" class="tac-panel" style="display:none;">
+        <div class="card-panel">
+          <div class="panel-header" style="flex-wrap:wrap;gap:10px;">
+            <div>
+              <h2>⚡ Test Live OmniPitch AI — 1 Modello Unico End-to-End</h2>
+              <p class="panel-sub">Carica o seleziona una nuova partita: il modello addestrato su Google Colab rileva in un colpo solo tutti i <strong>giocatori</strong>, gli <strong>scheletri a 17 keypoint (postura &amp; orientamento corpo)</strong> e il <strong>pallone</strong>!</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span id="omniModelBadge" class="h-badge">⏳ Verifica modello...</span>
+              <div class="source-tabs">
+                <button class="stab active" id="tabOmniLocal">📁 Video su Disco / Downloads</button>
+                <button class="stab" id="tabOmniUpload">⬆️ Carica Video</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="upload-grid">
+            <div class="upload-col">
+              <div id="panelOmniLocal">
+                <div class="form-group">
+                  <label>Video già nel Workspace</label>
+                  <select id="omniLocalSelect" class="ctrl-select full-w"></select>
+                </div>
+                <div class="form-group" style="margin-top:10px;">
+                  <label>Oppure incolla il percorso del file appena scaricato (es. in Downloads)</label>
+                  <input type="text" id="omniCustomPath" class="ctrl-input" placeholder="/Users/reus3111/Downloads/nuova_partita.mp4" />
+                </div>
+                <p class="field-hint">Tip: su Mac puoi trascinare il file dal Finder dentro il terminale o fare Cmd+Opt+C nel Finder per copiare subito il percorso esatto.</p>
+              </div>
+              <div id="panelOmniUpload" style="display:none;">
+                <div id="omniDropZone" class="dropzone" style="padding:26px;">
+                  <input type="file" id="omniFileInput" accept="video/*,.mp4,.webm,.mkv,.mov,.avi" hidden />
+                  <div class="dz-icon">⚡</div>
+                  <div class="dz-title" id="omniFileLabel">Trascina qui la nuova partita o clicca per scegliere</div>
+                  <div class="dz-formats">MP4, MKV, WEBM, MOV • Funziona su qualsiasi telecamera e colore maglie/pallone</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="config-col">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Secondo di Inizio (sec)</label>
+                  <input type="number" id="omniStartSec" class="ctrl-input" value="60" min="0" step="5" />
+                </div>
+                <div class="form-group">
+                  <label>Durata Clip Test (sec)</label>
+                  <input type="number" id="omniDurationSec" class="ctrl-input" value="12" min="2" max="120" step="2" />
+                </div>
+                <div class="form-group">
+                  <label>FPS</label>
+                  <select id="omniFpsSelect" class="ctrl-select full-w">
+                    <option value="25" selected>25 fps (Fluido Pro)</option>
+                    <option value="12.5">12.5 fps (2× Più Veloce)</option>
+                  </select>
+                </div>
+              </div>
+              <button id="btnStartOmniTest" class="btn btn-primary btn-lg full-w" style="margin-top:10px;">⚡ Lancia Test OmniPitch End-to-End</button>
+              <p class="field-hint" style="margin-top:8px;">Su Mac M1 Pro 12s a 25 fps (~300 frame) richiedono ~35–45 secondi e generano sia il video annotato riproducibile qui sotto sia la griglia HD 6-frame.</p>
+            </div>
+          </div>
+
+          <div id="omniProgressCard" class="pipeline-progress" style="display:none;margin-top:16px;">
+            <div class="pp-header">
+              <strong>Analisi OmniPitch End-to-End in corso...</strong>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <strong id="omniPct" class="hp-pct">0%</strong>
+                <button id="btnStopOmniTest" class="btn btn-secondary btn-sm" style="border-color:rgba(248,113,113,0.5);color:#fca5a5;">🛑 Ferma Analisi</button>
+              </div>
+            </div>
+            <div class="prog-track big"><div class="prog-fill" id="omniFill"></div></div>
+            <div id="omniMsg" class="prog-msg">Inizializzazione modello...</div>
+          </div>
+        </div>
+
+        <div id="omniResultsWrap" class="card-panel" style="display:none;margin-top:16px;">
+          <div class="panel-header">
+            <div>
+              <h3>🎬 Risultato Test OmniPitch End-to-End</h3>
+              <p class="panel-sub" id="omniResMeta"></p>
+            </div>
+          </div>
+          <div id="omniKpiRow" class="tac-kpi-row" style="margin-bottom:14px;"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;">
+            <div>
+              <h4 style="margin-bottom:8px;">▶️ Video Annotato (Box + 17-kpt Postura + Palla + Zoom 5×)</h4>
+              <video id="omniResultVideo" controls playsinline style="width:100%;border-radius:10px;background:#000;border:1px solid rgba(148,163,184,0.22);"></video>
+            </div>
+            <div>
+              <h4 style="margin-bottom:8px;">🖼️ Griglia Ispezione 6-Frame HD</h4>
+              <a id="omniResultGridLink" href="#" target="_blank">
+                <img id="omniResultGrid" alt="OmniPitch QA Grid" style="width:100%;border-radius:10px;border:1px solid rgba(148,163,184,0.22);" />
+              </a>
             </div>
           </div>
         </div>
@@ -969,7 +1334,7 @@
               <label><input type="checkbox" id="b2dChkHeat" checked /> Zone Indifendibili Live</label>
               <label><input type="checkbox" id="b2dChkCorridors" checked /> 5 Corridoi</label>
               <label><input type="checkbox" id="b2dChkLines" checked /> Linee Reparto</label>
-              <label><input type="checkbox" id="b2dChkPose" checked /> 👁️ Postura / Coni Ciechi</label>
+              <label style="display:none;"><input type="checkbox" id="b2dChkPose" /> Postura</label>
               <label><input type="checkbox" id="b2dChkLabels" checked /> Nomi</label>
             </div>
           </div>
@@ -1003,6 +1368,37 @@
             <span style="font-size:11.5px;color:#94a3b8;">Trascinando una pedina in pausa, la heatmap delle Zone Indifendibili si aggiorna in tempo reale (What-If)</span>
             <span id="b2dTimeTot">00:00</span>
           </div>
+        </div>
+      </div>
+
+      <!-- LIVE TACTICAL SUGGESTIONS & SET-PIECES ('PALLE INATTIVE') COACH PANEL -->
+      <div class="pb-bottom-grid" style="margin-top:14px;">
+        <!-- Left: Live Synchronized Tactical Suggestions -->
+        <div class="card-panel" style="border-color:rgba(56,189,248,0.32);">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <h3 style="margin:0;">🧠 Suggerimenti Tattici Live (Cosa sta succedendo ADESSO)</h3>
+            <span id="b2dLivePhaseBadge" class="ep-badge" style="background:rgba(14,165,233,0.2);color:#7dd3fc;">In attesa...</span>
+          </div>
+          <div id="b2dLiveMetricsRow" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
+          <div id="b2dLiveHeadline" style="font-weight:700;font-size:14px;color:#f8fafc;margin-bottom:8px;">—</div>
+          <ul id="b2dLiveBullets" style="margin:0 0 12px 18px;padding:0;display:flex;flex-direction:column;gap:6px;font-size:13px;color:#e2e8f0;line-height:1.45;"></ul>
+          <div id="b2dMatchSummaryBox" style="padding:10px 12px;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.18);font-size:12px;color:#94a3b8;"></div>
+        </div>
+
+        <!-- Right: Focus Palle Inattive (Set-Pieces Auto-Detector & Click-to-Jump) -->
+        <div class="card-panel" style="border-color:rgba(250,204,21,0.34);">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <h3 style="margin:0;">🚩 Focus Palle Inattive (clicca per saltare e studiare)</h3>
+            <span id="b2dSpCountBadge" class="ep-badge" style="background:rgba(250,204,21,0.18);color:#fde047;">0 rilevate</span>
+          </div>
+          <div id="b2dSpFilters" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+            <button type="button" class="limit-chip active b2d-sp-filter" data-sp="ALL">Tutte</button>
+            <button type="button" class="limit-chip b2d-sp-filter" data-sp="CORNER">🚩 Corner</button>
+            <button type="button" class="limit-chip b2d-sp-filter" data-sp="FREE_KICK">🎯 Punizioni</button>
+            <button type="button" class="limit-chip b2d-sp-filter" data-sp="GOAL_KICK">🧤 Rimesse Fondo</button>
+            <button type="button" class="limit-chip b2d-sp-filter" data-sp="THROW_IN">🤾 Rimesse Lat.</button>
+          </div>
+          <div id="b2dSetPiecesList" class="ep-grid single-col" style="max-height:290px;overflow-y:auto;"></div>
         </div>
       </div>
 

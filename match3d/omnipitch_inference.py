@@ -296,7 +296,12 @@ class OmniPitchEngine:
         if balls_dedup:
             best_sc = -1e9
             for (bu, bv, bcf, bsz) in balls_dedup:
+                # Reject touchline ad-board / crowd spare balls unless screaming high confidence
+                if (bv > 0.93 * H or bv < 0.12 * H) and bcf < 0.55:
+                    continue
                 sc = bcf
+                if pitch_filter and _is_on_pitch_local(frame_bgr, bu, bv):
+                    sc += 0.18
                 if self._last_ball is not None:
                     lu, lv, lf = self._last_ball
                     df = max(1, frame_idx - int(lf))
@@ -454,6 +459,7 @@ def run_omnipitch_benchmark(
     player_conf: float = 0.26,
     ball_conf: float = 0.16,
     progress_cb: Optional[Callable[[float, str], None]] = None,
+    cancel_cb: Optional[Callable[[], bool]] = None,
 ) -> dict[str, Any]:
     """Run End-to-End OmniPitch on a video segment and render playable demo video + 6-frame QA grid."""
     t0 = time.monotonic()
@@ -501,6 +507,8 @@ def run_omnipitch_benchmark(
     cur_f = frame_indices[0]
 
     for k, fi in enumerate(frame_indices):
+        if cancel_cb and cancel_cb():
+            break
         while cur_f < fi:
             cap.grab()
             cur_f += 1
@@ -543,6 +551,13 @@ def run_omnipitch_benchmark(
                 progress_cb(100.0 * (k + 1) / len(frame_indices), f"OmniPitch E2E frame {k+1}/{len(frame_indices)}")
 
     cap.release()
+    if cancel_cb and cancel_cb():
+        if writer is not None:
+            writer.release()
+        if tmp_vid:
+            tmp_vid.unlink(missing_ok=True)
+        _clear_accel_cache(engine.device)
+        return {"cancelled": True, "frames_processed": len(pl_counts)}
     if writer is not None:
         writer.release()
         # Transcode to browser-playable H.264 mp4

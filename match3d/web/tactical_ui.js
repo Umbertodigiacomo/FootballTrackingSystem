@@ -297,13 +297,23 @@ function switchTacticalSubTab(tab) {
   document.querySelectorAll('.tac-subtab').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tab);
   });
+  const ex2dEl = document.getElementById('tacPanelExtract2d');
+  if (ex2dEl) ex2dEl.style.display = tab === 'extract2d' ? 'block' : 'none';
   document.getElementById('tacPanelPlaybook').style.display = tab === 'playbook' ? 'block' : 'none';
   const coachEl = document.getElementById('tacPanelCoach');
   if (coachEl) coachEl.style.display = tab === 'coach' ? 'block' : 'none';
   document.getElementById('tacPanelScout').style.display = tab === 'scout' ? 'block' : 'none';
+  const omniEl = document.getElementById('tacPanelOmnipitch');
+  if (omniEl) omniEl.style.display = tab === 'omnipitch' ? 'block' : 'none';
   document.getElementById('tacPanelBatch').style.display = tab === 'batch' ? 'block' : 'none';
   if (tab === 'coach') {
     refreshCoachDashboard();
+  } else if (tab === 'omnipitch') {
+    refreshOmnipitchStatus();
+  } else if (tab === 'extract2d') {
+    updateExtract2DEta();
+  } else if (tab === 'batch') {
+    updateBatchEta();
   }
 }
 
@@ -430,9 +440,15 @@ export async function refreshTacticalSummary() {
     const vRes = await fetch('/api/videos');
     const vids = await vRes.json();
     const sel = document.getElementById('scoutLocalSelect');
-    if (sel && vids.length) {
-      sel.innerHTML = vids.map((v) => `<option value="${v.path}">${v.rel} (${v.size_mb} MB)</option>`).join('');
+    const omniSel = document.getElementById('omniLocalSelect');
+    const ex2dSel = document.getElementById('ex2dLocalSelect');
+    if (vids.length) {
+      const opts = vids.map((v) => `<option value="${v.path}">${v.rel} (${v.size_mb} MB)</option>`).join('');
+      if (sel) sel.innerHTML = opts;
+      if (omniSel) omniSel.innerHTML = opts;
+      if (ex2dSel) ex2dSel.innerHTML = opts;
     }
+    updateBatchEta();
 
     // Auto-select 4-4-2 or top structure if none selected yet
     if (!tState.selectedFormation && data.structures && data.structures.length) {
@@ -776,6 +792,8 @@ function renderMatchesTable(matches, totalCount = null) {
           ${
             m.status === 'done' && m.board_path
               ? `<button class="btn btn-accent btn-sm btn-open-b2d" data-mid="${m.match_id}">📋 Lavagna 2D</button>`
+              : m.status === 'done' && m.video_path
+              ? `<button class="btn btn-secondary btn-sm btn-prefill-ex2d" data-vpath="${m.video_path}" title="Estrai ora la Lavagna 2D completa (25Hz Palla + Palle Inattive) per questa partita">⚡ Estrai 2D</button>`
               : `<span class="td-sub">—</span>`
           }
         </td>
@@ -787,12 +805,21 @@ function renderMatchesTable(matches, totalCount = null) {
   mBody.querySelectorAll('.btn-open-b2d').forEach((btn) => {
     btn.addEventListener('click', () => openBoard2DMatch(btn.dataset.mid));
   });
+  mBody.querySelectorAll('.btn-prefill-ex2d').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inp = document.getElementById('ex2dCustomPath');
+      if (inp) inp.value = btn.dataset.vpath || '';
+      switchTacticalSubTab('extract2d');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
 }
 
-async function startBatchJob(folderOrFile, fps, quality = 'high', maxMatches = null, recursive = false, resumeBatchId = null) {
+async function startBatchJob(folderOrFile, fps, quality = 'fast', maxMatches = null, recursive = true, resumeBatchId = null) {
   const progCard = document.getElementById('batchProgressCard');
   progCard.style.display = 'block';
   document.getElementById('bpMsg').textContent = 'Avvio indicizzazione batch resumable...';
+  const zonesOnly = document.getElementById('batchZonesOnly') ? document.getElementById('batchZonesOnly').checked : true;
 
   const res = await fetch('/api/tactical/batch/start', {
     method: 'POST',
@@ -800,9 +827,10 @@ async function startBatchJob(folderOrFile, fps, quality = 'high', maxMatches = n
     body: JSON.stringify({
       folder_or_file: folderOrFile,
       fps: Number(fps),
-      quality: quality || 'high',
+      quality: quality || 'fast',
       max_matches: maxMatches && Number(maxMatches) > 0 ? Number(maxMatches) : null,
       recursive: Boolean(recursive),
+      zones_only: Boolean(zonesOnly),
       resume_batch_id: resumeBatchId,
     }),
   });
@@ -1212,6 +1240,15 @@ export function initTacticalUI() {
 
   document.getElementById('btnStartScout')?.addEventListener('click', startOpponentScout);
 
+  // OmniPitch End-to-End Live Test Tab Wiring & Single-Match 2D Board Extractor
+  initExtract2DTabWiring();
+  initOmnipitchTabWiring();
+  document.getElementById('batchQualitySelect')?.addEventListener('change', updateBatchEta);
+  document.getElementById('batchFpsSelect')?.addEventListener('change', updateBatchEta);
+  document.getElementById('batchMaxMatches')?.addEventListener('input', updateBatchEta);
+  document.getElementById('batchZonesOnly')?.addEventListener('change', updateBatchEta);
+  document.querySelectorAll('.limit-chip[data-limit]').forEach((b) => b.addEventListener('click', () => setTimeout(updateBatchEta, 10)));
+
   // Episode Modal Close
   document.getElementById('btnCloseEpModal')?.addEventListener('click', () => {
     document.getElementById('episodeModal').style.display = 'none';
@@ -1224,5 +1261,441 @@ export function initTacticalUI() {
       const v = document.getElementById('epModalVideo');
       if (v) v.pause();
     }
+  });
+}
+
+let _omniMode = 'local';
+let _omniFile = null;
+let _omniPoll = null;
+let _omniJobId = null;
+
+function _fmtDuration(mins) {
+  if (mins < 1.0) return `${Math.max(10, Math.round(mins * 60))} sec`;
+  if (mins < 60.0) return `${mins.toFixed(mins < 10 ? 1 : 0)} min`;
+  const h = Math.floor(mins / 60);
+  const m = Math.round(mins % 60);
+  if (h >= 24) {
+    const d = Math.floor(h / 24);
+    const rh = h % 24;
+    return `${d}g ${rh}h`;
+  }
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function updateBatchEta() {
+  const box = document.getElementById('batchEtaStrip');
+  if (!box) return;
+  const q = document.getElementById('batchQualitySelect')?.value || 'fast';
+  const fps = parseFloat(document.getElementById('batchFpsSelect')?.value || '0.5');
+  const limRaw = document.getElementById('batchMaxMatches')?.value;
+  const lim = limRaw && Number(limRaw) > 0 ? Number(limRaw) : 1500;
+  const zonesOnly = document.getElementById('batchZonesOnly')?.checked !== false;
+
+  // Calibrated per-90min match time in minutes on NVIDIA RTX 3060/4070 CUDA vs Mac M1 vs CPU
+  const qMult = { fast: 1.0, high: 1.55, patches: 2.35, ultra: 3.15 }[q] || 1.0;
+  const baseRtx90 = 1.6 * fps * qMult * (zonesOnly ? 0.92 : 1.0);
+  const baseCpu90 = baseRtx90 * 5.2;
+  const diskGb1500 = zonesOnly ? '~0.8 GB (solo SQLite!)' : '~6.5 GB (SQLite + 1.500 lavagne)';
+  box.innerHTML = `
+    ⏱ <strong>Stima tempi Database (${q.toUpperCase()} @ ${fps} fps · ${zonesOnly ? 'Solo Zone Indifendibili' : 'Zone + Lavagne 2D'}):</strong>
+    1 partita = <strong style="color:#34d399;">~${_fmtDuration(baseRtx90)}</strong> (Windows RTX) / ~${_fmtDuration(baseCpu90)} (CPU) ·
+    <strong>${lim} partite</strong> = <strong style="color:#38bdf8;">~${_fmtDuration(baseRtx90 * lim)}</strong> (RTX) ·
+    Spazio disco 1.500 partite: <strong>${diskGb1500}</strong>
+  `;
+}
+
+function updateExtract2DEta() {
+  const box = document.getElementById('ex2dEtaBox');
+  if (!box) return;
+  const q = document.getElementById('ex2dQuality')?.value || 'high';
+  const fps = parseFloat(document.getElementById('ex2dFps')?.value || '2.0');
+  const ball = document.getElementById('ex2dBallMode')?.value || '25hz';
+  const durSec = parseFloat(document.getElementById('ex2dDurationPreset')?.value || '0');
+  const durMin = durSec > 0 ? durSec / 60.0 : 90.0;
+  const scale = durMin / 90.0;
+
+  const qMult = { fast: 1.0, high: 1.55, patches: 2.35, ultra: 3.15 }[q] || 1.55;
+  const plRtx90 = 1.65 * fps * qMult;
+  const ballRtx90 = ball === '50hz' ? 14.5 : (ball === '25hz' ? 7.5 : 0.0);
+  const totRtx = (plRtx90 + ballRtx90) * scale;
+  const totMac = totRtx * 2.45;
+  const totCpu = totRtx * 5.2;
+  const labelDur = durSec > 0 ? `clip da ${Math.round(durMin)} min` : 'partita intera (90 min)';
+
+  box.innerHTML = `
+    ⏱ <strong>Tempo stimato (${labelDur} · ${q.toUpperCase()} @ ${fps} fps + Palla ${ball.toUpperCase()}, senza postura):</strong><br/>
+    🟢 <strong>Windows GPU NVIDIA RTX:</strong> ~${_fmtDuration(totRtx)} &nbsp;|&nbsp;
+    💻 <strong>Mac Apple Silicon:</strong> ~${_fmtDuration(totMac)} &nbsp;|&nbsp;
+    ⚙️ <strong>Solo CPU Windows:</strong> ~${_fmtDuration(totCpu)}
+  `;
+}
+
+let _ex2dMode = 'local';
+let _ex2dFile = null;
+let _ex2dPoll = null;
+let _ex2dJobId = null;
+let _ex2dDoneMatchId = null;
+
+function initExtract2DTabWiring() {
+  document.getElementById('btnHeroExtract2D')?.addEventListener('click', () => {
+    showTacticalView('extract2d');
+  });
+
+  // Preset cards
+  const PRESETS = {
+    fast_base: { q: 'fast', fps: '1.5', ball: 'base' },
+    pro_25hz: { q: 'high', fps: '2.0', ball: '25hz' },
+    patches_25hz: { q: 'patches', fps: '2.5', ball: '25hz' },
+    ultra_50hz: { q: 'ultra', fps: '3.0', ball: '50hz' },
+  };
+  document.querySelectorAll('.ex2d-preset-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const cfg = PRESETS[card.dataset.preset];
+      if (!cfg) return;
+      document.querySelectorAll('.ex2d-preset-card').forEach((c) => {
+        c.classList.remove('active');
+        c.style.border = '1px solid rgba(148,163,184,0.22)';
+        c.style.background = 'rgba(15,23,42,0.7)';
+      });
+      card.classList.add('active');
+      card.style.border = '2px solid #38bdf8';
+      card.style.background = 'rgba(14,165,233,0.14)';
+      document.getElementById('ex2dQuality').value = cfg.q;
+      document.getElementById('ex2dFps').value = cfg.fps;
+      document.getElementById('ex2dBallMode').value = cfg.ball;
+      updateExtract2DEta();
+    });
+  });
+
+  ['ex2dQuality', 'ex2dFps', 'ex2dBallMode', 'ex2dDurationPreset'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', updateExtract2DEta);
+  });
+  updateExtract2DEta();
+
+  document.getElementById('tabEx2dLocal')?.addEventListener('click', () => {
+    _ex2dMode = 'local';
+    document.getElementById('tabEx2dLocal').classList.add('active');
+    document.getElementById('tabEx2dUpload').classList.remove('active');
+    document.getElementById('panelEx2dLocal').style.display = 'block';
+    document.getElementById('panelEx2dUpload').style.display = 'none';
+  });
+  document.getElementById('tabEx2dUpload')?.addEventListener('click', () => {
+    _ex2dMode = 'upload';
+    document.getElementById('tabEx2dUpload').classList.add('active');
+    document.getElementById('tabEx2dLocal').classList.remove('active');
+    document.getElementById('panelEx2dUpload').style.display = 'block';
+    document.getElementById('panelEx2dLocal').style.display = 'none';
+  });
+
+  const dZone = document.getElementById('ex2dDropZone');
+  const dIn = document.getElementById('ex2dFileInput');
+  dZone?.addEventListener('click', () => dIn.click());
+  dZone?.addEventListener('dragover', (e) => { e.preventDefault(); dZone.classList.add('dragover'); });
+  dZone?.addEventListener('dragleave', () => dZone.classList.remove('dragover'));
+  dZone?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dZone.classList.remove('dragover');
+    if (e.dataTransfer.files[0]) {
+      _ex2dFile = e.dataTransfer.files[0];
+      document.getElementById('ex2dFileLabel').textContent = `🎞️ ${_ex2dFile.name} (${(_ex2dFile.size / 1e6).toFixed(1)} MB)`;
+    }
+  });
+  dIn?.addEventListener('change', () => {
+    if (dIn.files[0]) {
+      _ex2dFile = dIn.files[0];
+      document.getElementById('ex2dFileLabel').textContent = `🎞️ ${_ex2dFile.name} (${(_ex2dFile.size / 1e6).toFixed(1)} MB)`;
+    }
+  });
+
+  document.getElementById('btnStopEx2d')?.addEventListener('click', async () => {
+    if (!_ex2dJobId) return;
+    document.getElementById('btnStopEx2d').disabled = true;
+    document.getElementById('ex2dMsg').textContent = '🛑 Arresto in corso...';
+    try { await fetch(`/api/tactical/jobs/${_ex2dJobId}/cancel`, { method: 'POST' }); } catch (_) {}
+  });
+
+  document.getElementById('btnOpenExtractedBoard')?.addEventListener('click', () => {
+    if (_ex2dDoneMatchId) openBoard2DMatch(_ex2dDoneMatchId);
+  });
+
+  document.getElementById('btnStartEx2d')?.addEventListener('click', async () => {
+    const quality = document.getElementById('ex2dQuality')?.value || 'high';
+    const fps = parseFloat(document.getElementById('ex2dFps')?.value || '2.0');
+    const ballMode = document.getElementById('ex2dBallMode')?.value || '25hz';
+    const durSec = parseFloat(document.getElementById('ex2dDurationPreset')?.value || '0');
+    const startSec = parseFloat(document.getElementById('ex2dStartSec')?.value || '0');
+    const preset = document.getElementById('ex2dPreset')?.value || 'auto';
+    const tl = document.getElementById('ex2dTeamLeft')?.value.trim() || '';
+    const tr = document.getElementById('ex2dTeamRight')?.value.trim() || '';
+
+    const progCard = document.getElementById('ex2dProgressCard');
+    const doneBanner = document.getElementById('ex2dDoneBanner');
+    const stopBtn = document.getElementById('btnStopEx2d');
+    if (stopBtn) stopBtn.disabled = false;
+    progCard.style.display = 'block';
+    doneBanner.style.display = 'none';
+    document.getElementById('ex2dPct').textContent = '0%';
+    document.getElementById('ex2dFill').style.width = '0%';
+    document.getElementById('ex2dMsg').textContent = 'Avvio estrazione Lavagna 2D...';
+
+    let job = null;
+    try {
+      if (_ex2dMode === 'upload') {
+        if (!_ex2dFile) {
+          alert('Seleziona o trascina un video prima di iniziare!');
+          progCard.style.display = 'none';
+          return;
+        }
+        const fd = new FormData();
+        fd.append('file', _ex2dFile);
+        fd.append('quality', quality);
+        fd.append('fps', String(fps));
+        fd.append('ball_mode', ballMode);
+        fd.append('preset', preset);
+        fd.append('start_sec', String(startSec));
+        fd.append('duration_sec', String(durSec));
+        fd.append('team_left_name', tl);
+        fd.append('team_right_name', tr);
+        document.getElementById('ex2dMsg').textContent = `Caricamento ${_ex2dFile.name} in locale...`;
+        const r = await fetch('/api/tactical/extract-board2d-upload', { method: 'POST', body: fd });
+        if (!r.ok) throw new Error(await r.text());
+        job = await r.json();
+      } else {
+        const vpath = document.getElementById('ex2dCustomPath')?.value.trim() || document.getElementById('ex2dLocalSelect')?.value;
+        if (!vpath) {
+          alert('Incolla il percorso di un file video o selezionane uno dal menu!');
+          progCard.style.display = 'none';
+          return;
+        }
+        const r = await fetch('/api/tactical/extract-board2d', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            video_path: vpath,
+            quality,
+            fps,
+            ball_mode: ballMode,
+            preset,
+            start_sec: startSec,
+            duration_sec: durSec > 0 ? durSec : null,
+            team_left_name: tl || null,
+            team_right_name: tr || null,
+          }),
+        });
+        if (!r.ok) throw new Error(await r.text());
+        job = await r.json();
+      }
+    } catch (err) {
+      document.getElementById('ex2dMsg').textContent = `❌ ${err.message || err}`;
+      return;
+    }
+
+    if (_ex2dPoll) clearInterval(_ex2dPoll);
+    _ex2dJobId = job.job_id;
+    _ex2dPoll = setInterval(async () => {
+      try {
+        const pr = await fetch(`/api/tactical/jobs/${job.job_id}`);
+        if (!pr.ok) return;
+        const j = await pr.json();
+        document.getElementById('ex2dPct').textContent = `${(j.overall_pct || 0).toFixed(1)}%`;
+        document.getElementById('ex2dFill').style.width = `${j.overall_pct || 0}%`;
+        document.getElementById('ex2dMsg').textContent = j.message || '';
+        if (j.status === 'done' && j.result) {
+          clearInterval(_ex2dPoll);
+          _ex2dJobId = null;
+          _ex2dDoneMatchId = j.result.match_id;
+          doneBanner.style.display = 'flex';
+          document.getElementById('ex2dDoneText').innerHTML = `
+            ✅ <strong>Lavagna 2D pronta:</strong> ${j.result.match_title || j.result.match_id} ·
+            <strong>${j.result.valid_frames}</strong> frame tattici ·
+            <strong>${j.result.set_pieces_count}</strong> Palle Inattive rilevate ·
+            <strong>${j.result.episodes}</strong> episodi di rottura!
+          `;
+          refreshTacticalSummary();
+        } else if (j.status === 'cancelled') {
+          clearInterval(_ex2dPoll);
+          _ex2dJobId = null;
+          document.getElementById('ex2dMsg').textContent = `🛑 ${j.message || 'Estrazione fermata.'}`;
+        } else if (j.status === 'error') {
+          clearInterval(_ex2dPoll);
+          _ex2dJobId = null;
+          document.getElementById('ex2dMsg').textContent = `❌ ${j.error || 'Errore estrazione Lavagna 2D'}`;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }, 1000);
+  });
+}
+
+async function refreshOmnipitchStatus() {
+  const badge = document.getElementById('omniModelBadge');
+  if (!badge) return;
+  try {
+    const res = await fetch('/api/omnipitch/status');
+    const st = await res.json();
+    if (st.ready) {
+      badge.textContent = `✅ Modello pronto: ${st.weights_name} (${st.weights_mb} MB)`;
+      badge.style.borderColor = 'rgba(52,211,153,0.45)';
+      badge.style.color = '#34d399';
+    } else {
+      badge.textContent = '⚠️ Copia omnipitch_yolo11_pose.pt in match3d/models/';
+      badge.style.borderColor = 'rgba(251,191,36,0.45)';
+      badge.style.color = '#fbbf24';
+    }
+  } catch (e) {
+    badge.textContent = '⚠️ Stato modello non disponibile';
+  }
+}
+
+function initOmnipitchTabWiring() {
+  document.getElementById('btnHeroOmnipitch')?.addEventListener('click', () => {
+    showTacticalView('omnipitch');
+  });
+  document.getElementById('tabOmniLocal')?.addEventListener('click', () => {
+    _omniMode = 'local';
+    document.getElementById('tabOmniLocal').classList.add('active');
+    document.getElementById('tabOmniUpload').classList.remove('active');
+    document.getElementById('panelOmniLocal').style.display = 'block';
+    document.getElementById('panelOmniUpload').style.display = 'none';
+  });
+  document.getElementById('tabOmniUpload')?.addEventListener('click', () => {
+    _omniMode = 'upload';
+    document.getElementById('tabOmniUpload').classList.add('active');
+    document.getElementById('tabOmniLocal').classList.remove('active');
+    document.getElementById('panelOmniUpload').style.display = 'block';
+    document.getElementById('panelOmniLocal').style.display = 'none';
+  });
+
+  const oDrop = document.getElementById('omniDropZone');
+  const oIn = document.getElementById('omniFileInput');
+  oDrop?.addEventListener('click', () => oIn.click());
+  oDrop?.addEventListener('dragover', (e) => { e.preventDefault(); oDrop.classList.add('dragover'); });
+  oDrop?.addEventListener('dragleave', () => oDrop.classList.remove('dragover'));
+  oDrop?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    oDrop.classList.remove('dragover');
+    if (e.dataTransfer.files[0]) {
+      _omniFile = e.dataTransfer.files[0];
+      document.getElementById('omniFileLabel').textContent = `🎞️ ${_omniFile.name} (${(_omniFile.size / 1e6).toFixed(1)} MB)`;
+    }
+  });
+  oIn?.addEventListener('change', () => {
+    if (oIn.files[0]) {
+      _omniFile = oIn.files[0];
+      document.getElementById('omniFileLabel').textContent = `🎞️ ${_omniFile.name} (${(_omniFile.size / 1e6).toFixed(1)} MB)`;
+    }
+  });
+
+  document.getElementById('btnStopOmniTest')?.addEventListener('click', async () => {
+    if (!_omniJobId) return;
+    const stopBtn = document.getElementById('btnStopOmniTest');
+    if (stopBtn) stopBtn.disabled = true;
+    document.getElementById('omniMsg').textContent = '🛑 Arresto immediato in corso...';
+    try {
+      await fetch(`/api/tactical/jobs/${_omniJobId}/cancel`, { method: 'POST' });
+    } catch (e) {
+      console.error(e);
+    }
+  });
+
+  document.getElementById('btnStartOmniTest')?.addEventListener('click', async () => {
+    const startSec = parseFloat(document.getElementById('omniStartSec')?.value || '60');
+    const durSec = parseFloat(document.getElementById('omniDurationSec')?.value || '12');
+    const fps = parseFloat(document.getElementById('omniFpsSelect')?.value || '25');
+    const progCard = document.getElementById('omniProgressCard');
+    const resWrap = document.getElementById('omniResultsWrap');
+    const stopBtn = document.getElementById('btnStopOmniTest');
+    if (stopBtn) stopBtn.disabled = false;
+    progCard.style.display = 'block';
+    resWrap.style.display = 'none';
+    document.getElementById('omniPct').textContent = '0%';
+    document.getElementById('omniFill').style.width = '0%';
+    document.getElementById('omniMsg').textContent = 'Avvio job OmniPitch End-to-End...';
+
+    let job = null;
+    try {
+      if (_omniMode === 'upload') {
+        if (!_omniFile) {
+          alert('Seleziona o trascina un file video prima di avviare il test!');
+          progCard.style.display = 'none';
+          return;
+        }
+        const fd = new FormData();
+        fd.append('file', _omniFile);
+        fd.append('start_sec', String(startSec));
+        fd.append('duration_sec', String(durSec));
+        fd.append('fps', String(fps));
+        document.getElementById('omniMsg').textContent = `Caricamento ${_omniFile.name} in locale...`;
+        const r = await fetch('/api/omnipitch/upload', { method: 'POST', body: fd });
+        if (!r.ok) throw new Error(await r.text());
+        job = await r.json();
+      } else {
+        const vpath = document.getElementById('omniCustomPath')?.value.trim() || document.getElementById('omniLocalSelect')?.value;
+        if (!vpath) {
+          alert('Inserisci il percorso di un video o selezionane uno dal workspace!');
+          progCard.style.display = 'none';
+          return;
+        }
+        const r = await fetch('/api/omnipitch/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ video_path: vpath, start_sec: startSec, duration_sec: durSec, fps }),
+        });
+        if (!r.ok) throw new Error(await r.text());
+        job = await r.json();
+      }
+    } catch (err) {
+      document.getElementById('omniMsg').textContent = `❌ ${err.message || err}`;
+      return;
+    }
+
+    if (_omniPoll) clearInterval(_omniPoll);
+    _omniJobId = job.job_id;
+    _omniPoll = setInterval(async () => {
+      try {
+        const pr = await fetch(`/api/tactical/jobs/${job.job_id}`);
+        if (!pr.ok) return;
+        const j = await pr.json();
+        document.getElementById('omniPct').textContent = `${(j.overall_pct || 0).toFixed(1)}%`;
+        document.getElementById('omniFill').style.width = `${j.overall_pct || 0}%`;
+        document.getElementById('omniMsg').textContent = j.message || '';
+        if (j.status === 'done' && j.result) {
+          clearInterval(_omniPoll);
+          const r = j.result;
+          resWrap.style.display = 'block';
+          document.getElementById('omniResMeta').textContent =
+            `${r.video} • ${r.frames_processed} frame elaborati in ${r.elapsed_sec}s (${r.throughput_fps} fps su Mac)`;
+          document.getElementById('omniKpiRow').innerHTML = `
+            <div class="tac-kpi"><div class="tk-val">${r.avg_players_per_frame}</div><div class="tk-lbl">Giocatori / Frame</div></div>
+            <div class="tac-kpi"><div class="tk-val">${r.avg_17kpt_skeletons_per_frame} (${r.skeleton_coverage_pct}%)</div><div class="tk-lbl">Scheletri 17-kpt</div></div>
+            <div class="tac-kpi"><div class="tk-val">${r.ball_lock_pct}%</div><div class="tk-lbl">Lock Palla (conf ${r.ball_avg_conf})</div></div>
+            <div class="tac-kpi"><div class="tk-val">${Object.entries(r.posture_breakdown || {}).map(([k, v]) => `${k.split('_')[0]}:${v}`).join(' · ')}</div><div class="tk-lbl">Posture Rilevate</div></div>
+          `;
+          const vEl = document.getElementById('omniResultVideo');
+          if (vEl && r.video_url) {
+            vEl.src = `${r.video_url}?t=${Date.now()}`;
+            vEl.load();
+          }
+          const gEl = document.getElementById('omniResultGrid');
+          const gLk = document.getElementById('omniResultGridLink');
+          if (gEl && r.grid_url) {
+            const url = `${r.grid_url}?t=${Date.now()}`;
+            gEl.src = url;
+            if (gLk) gLk.href = url;
+          }
+        } else if (j.status === 'cancelled') {
+          clearInterval(_omniPoll);
+          _omniJobId = null;
+          document.getElementById('omniMsg').textContent = `🛑 ${j.message || 'Analisi fermata.'}`;
+        } else if (j.status === 'error') {
+          clearInterval(_omniPoll);
+          _omniJobId = null;
+          document.getElementById('omniMsg').textContent = `❌ ${j.error || 'Errore test OmniPitch'}`;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }, 1000);
   });
 }

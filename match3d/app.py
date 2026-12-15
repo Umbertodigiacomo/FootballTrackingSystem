@@ -18,10 +18,13 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .ball_tracker_50hz import merge_50hz_ball_into_board, track_ball_50hz_clip
+from .omnipitch_inference import DEFAULT_OMNIPITCH_MODEL, run_omnipitch_benchmark
 from .pipeline import reconstruct_match
 from .pitch_model import get_match_preset
 from .player_pose import enrich_board_with_kinematic_and_pose_orientation
 from .tactical_db import TacticalKnowledgeDB
+from .tactical_insights import build_tactical_insights
 from .tactical_scanner import (
     FPS_PRESETS,
     QUALITY_PRESETS,
@@ -379,11 +382,25 @@ def stream_video(request: Request, path: str = Query(...)):
 
 class TacticalBatchRequest(BaseModel):
     folder_or_file: str
-    fps: float = 1.0
-    quality: str = "high"
+    fps: float = 0.5
+    quality: str = "fast"
     max_matches: int | None = None
-    recursive: bool = False
+    recursive: bool = True
+    zones_only: bool = True
     resume_batch_id: str | None = None
+
+
+class ExtractBoard2DRequest(BaseModel):
+    video_path: str
+    quality: str = "high"              # "fast" | "high" | "patches" | "ultra"
+    fps: float = 2.0                   # Player tracking FPS: 1.0 .. 5.0
+    ball_mode: str = "25hz"            # "base" | "25hz" (Man City-Tottenham Pro) | "50hz" (Ultra)
+    preset: str = "auto"
+    start_sec: float = 0.0
+    duration_sec: float | None = None  # None = full match; e.g., 240.0 = 4 min quick test
+    match_title: str | None = None
+    team_left_name: str | None = None
+    team_right_name: str | None = None
 
 
 class TacticalScoutRequest(BaseModel):
@@ -525,6 +542,7 @@ def tactical_batch_start(req: TacticalBatchRequest) -> dict[str, Any]:
                 max_matches=req.max_matches,
                 resume_batch_id=req.resume_batch_id,
                 recursive=req.recursive,
+                zones_only=bool(req.zones_only),
                 progress_cb=cb,
                 stop_event=stop_ev,
             )
@@ -690,10 +708,11 @@ def tactical_search_matches(
 
 @app.get("/api/tactical/board/{match_id}")
 def tactical_get_board(match_id: str) -> dict[str, Any]:
-    """Load the compact 2D Tactical Board synced trajectory stream + episodes + coach bookmarks."""
+    """Load the compact 2D Tactical Board synced trajectory stream + episodes + coach bookmarks + live insights & set-pieces."""
     board = TACTICAL_DB.load_match_board(match_id)
     if board is None:
-        raise HTTPException(status_code=404, detail="Lavagna 2D non trovata per questa partita (ri-indicizza la partita per generarla)")
+        raise HTTPException(status_code=404, detail="Lavagna 2D non trovata per questa partita (estrai la Lavagna 2D per questa partita)")
+    board["insights"] = build_tactical_insights(board)
     return board
 
 
@@ -714,6 +733,7 @@ def tactical_board_from_bundle(bundle_name: str) -> dict[str, Any]:
             if existing and existing.get("board_path") and Path(existing["board_path"]).exists():
                 board = TACTICAL_DB.load_match_board(existing["match_id"])
                 if board is not None:
+                    board["insights"] = build_tactical_insights(board)
                     return board
     except Exception:
         pass
@@ -722,7 +742,169 @@ def tactical_board_from_bundle(bundle_name: str) -> dict[str, Any]:
     board = TACTICAL_DB.load_match_board(mid)
     if board is None:
         raise HTTPException(status_code=500, detail="Could not build 2D board")
+    board["insights"] = build_tactical_insights(board)
     return board
+
+
+def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
+    """Single-match 2D Tactical Board extractor: Player Tracking + Pro 25/50Hz Ball Tracking (City-Tottenham model) + Set-Pieces & Live Tactics (NO posture)."""
+    vpath = Path(req.video_path).expanduser().resolve()
+    if not vpath.exists():
+        raise HTTPException(status_code=404, detail=f"Video non trovato: {vpath}")
+
+    job_id = f"b2d_{uuid.uuid4().hex[:8]}"
+    stop_ev = threading.Event()
+    use_pro_ball = (req.ball_mode or "25hz").strip().lower() in ("25hz", "50hz")
+    ball_hz = 50 if (req.ball_mode or "").strip().lower() == "50hz" else 25
+
+    with TACTICAL_LOCK:
+        TACTICAL_STOP_EVENTS[job_id] = stop_ev
+        TACTICAL_JOBS[job_id] = {
+            "job_id": job_id,
+            "kind": "board2d",
+            "status": "running",
+            "video_path": str(vpath),
+            "quality": req.quality,
+            "fps": req.fps,
+            "ball_mode": req.ball_mode,
+            "overall_pct": 0.0,
+            "message": f"Avvio estrazione Lavagna 2D ({req.quality.upper()} @ {req.fps}fps + Palla {req.ball_mode.upper()})...",
+            "result": None,
+            "error": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def _worker() -> None:
+        def set_prog(pct: float, msg: str) -> None:
+            with TACTICAL_LOCK:
+                if job_id in TACTICAL_JOBS:
+                    TACTICAL_JOBS[job_id]["overall_pct"] = round(float(pct), 1)
+                    TACTICAL_JOBS[job_id]["message"] = msg
+                    TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+
+        try:
+            preset_obj = get_match_preset(req.preset)
+            p1_weight = 48.0 if use_pro_ball else 96.0
+            an = analyze_match_for_tactical_db(
+                video_path=str(vpath),
+                fps=float(req.fps),
+                quality=req.quality,
+                preset=preset_obj,
+                match_title=req.match_title,
+                team_left_name=req.team_left_name,
+                team_right_name=req.team_right_name,
+                start_sec=float(req.start_sec or 0.0),
+                clip_duration_sec=float(req.duration_sec) if (req.duration_sec and float(req.duration_sec) > 0) else None,
+                zones_only=False,
+                progress_cb=lambda p, m: set_prog((p / 100.0) * p1_weight, f"[1/2 Giocatori] {m}"),
+                stop_event=stop_ev,
+            )
+            if stop_ev.is_set():
+                raise InterruptedError("Estrazione fermata dall'utente.")
+
+            match_id = TACTICAL_DB.save_match_analysis(an, is_opponent_scout=False)
+            bp = TACTICAL_DB.boards_dir / f"{match_id}.json.gz"
+            ball_metrics = None
+
+            if use_pro_ball and bp.exists():
+                clip_dur = (
+                    float(req.duration_sec)
+                    if (req.duration_sec and float(req.duration_sec) > 0)
+                    else max(1.0, float(an.get("duration_sec", 60.0)) - float(req.start_sec or 0.0))
+                )
+                set_prog(p1_weight + 1.0, f"[2/2 Pallone {ball_hz}Hz Pro — Modello City-Tottenham] Avvio tracking...")
+                b_res = track_ball_50hz_clip(
+                    video_path=str(vpath),
+                    start_sec=float(req.start_sec or 0.0),
+                    duration_sec=clip_dur,
+                    board_path=bp,
+                    lockon_stride=(2 if ball_hz == 25 else 1),
+                    progress_cb=lambda p, m: set_prog(p1_weight + (p / 100.0) * 48.0, f"[2/2 Pallone {ball_hz}Hz] {m}"),
+                )
+                if stop_ev.is_set():
+                    raise InterruptedError("Estrazione fermata dall'utente.")
+                merge_50hz_ball_into_board(bp, b_res, export_hz=25.0)
+                ball_metrics = b_res.get("metrics")
+
+            set_prog(98.0, "Calcolo Suggerimenti Tattici Live & Focus Palle Inattive...")
+            bd_final = TACTICAL_DB.load_match_board(match_id) or {}
+            ins = build_tactical_insights(bd_final)
+            with TACTICAL_LOCK:
+                TACTICAL_JOBS[job_id]["status"] = "done"
+                TACTICAL_JOBS[job_id]["overall_pct"] = 100.0
+                TACTICAL_JOBS[job_id]["message"] = "Lavagna 2D + Palla Pro + Palle Inattive pronte!"
+                TACTICAL_JOBS[job_id]["result"] = {
+                    "match_id": match_id,
+                    "match_title": an.get("match_title"),
+                    "valid_frames": an.get("valid_tactical_frames", 0),
+                    "episodes": len(an.get("attack_episodes", [])),
+                    "set_pieces_count": len(ins.get("set_pieces", [])),
+                    "set_piece_counts": ins.get("summary", {}).get("set_piece_counts", {}),
+                    "ball_mode": req.ball_mode,
+                    "ball_metrics": ball_metrics,
+                }
+                TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+        except InterruptedError as exc:
+            with TACTICAL_LOCK:
+                TACTICAL_JOBS[job_id]["status"] = "cancelled"
+                TACTICAL_JOBS[job_id]["message"] = str(exc)
+                TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+        except Exception as exc:
+            with TACTICAL_LOCK:
+                TACTICAL_JOBS[job_id]["status"] = "error"
+                TACTICAL_JOBS[job_id]["error"] = str(exc)
+                TACTICAL_JOBS[job_id]["message"] = f"Errore estrazione Lavagna 2D: {exc}"
+                TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return TACTICAL_JOBS[job_id]
+
+
+@app.post("/api/tactical/extract-board2d")
+def tactical_extract_board2d(req: ExtractBoard2DRequest) -> dict[str, Any]:
+    return _launch_extract_board2d_job(req)
+
+
+@app.post("/api/tactical/extract-board2d-upload")
+async def tactical_extract_board2d_upload(
+    file: UploadFile = File(...),
+    quality: str = Form("high"),
+    fps: float = Form(2.0),
+    ball_mode: str = Form("25hz"),
+    preset: str = Form("auto"),
+    start_sec: float = Form(0.0),
+    duration_sec: float = Form(0.0),
+    match_title: str = Form(""),
+    team_left_name: str = Form(""),
+    team_right_name: str = Form(""),
+) -> dict[str, Any]:
+    orig_name = Path(file.filename or f"match_{uuid.uuid4().hex[:6]}.mp4").name
+    safe_name = "".join(c if (c.isalnum() or c in ".-_ ") else "_" for c in orig_name).strip()
+    dest = UPLOAD_DIR / safe_name
+    if dest.exists():
+        dest = UPLOAD_DIR / f"{dest.stem}_{uuid.uuid4().hex[:4]}{dest.suffix}"
+    with open(dest, "wb") as out:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    await file.close()
+    return _launch_extract_board2d_job(
+        ExtractBoard2DRequest(
+            video_path=str(dest),
+            quality=quality,
+            fps=float(fps),
+            ball_mode=ball_mode,
+            preset=preset,
+            start_sec=float(start_sec or 0.0),
+            duration_sec=float(duration_sec) if (duration_sec and float(duration_sec) > 0) else None,
+            match_title=match_title.strip() or dest.stem,
+            team_left_name=team_left_name.strip() or None,
+            team_right_name=team_right_name.strip() or None,
+        )
+    )
 
 
 @app.post("/api/tactical/board/{match_id}/bookmarks")
@@ -837,3 +1019,171 @@ def tactical_export_undefendable_dataset() -> dict[str, Any]:
     out_dir = BASE_DIR / "colab_training" / "undefendable_dataset"
     res = export_undefendable_spaces_dataset(db_path=TACTICAL_DB.db_path, output_dir=out_dir, make_zip=True)
     return {k: v for k, v in res.items() if k != "coach_matrix"}
+
+
+# ==============================================================================
+# OMNIPITCH END-TO-END SINGLE-MODEL LIVE TEST API
+# ==============================================================================
+
+OMNIPITCH_OUT_DIR = BASE_DIR / "tactical_db" / "screenshots"
+
+
+class OmniPitchTestRequest(BaseModel):
+    video_path: str
+    start_sec: float = 60.0
+    duration_sec: float = 12.0
+    fps: float = 25.0
+    player_conf: float = 0.26
+    ball_conf: float = 0.16
+
+
+@app.get("/api/omnipitch/status")
+def omnipitch_status() -> dict[str, Any]:
+    wp = DEFAULT_OMNIPITCH_MODEL
+    if not wp.exists():
+        for cand in (
+            BASE_DIR / "match3d" / "models" / "omnipitch_yolo11_pose.pt",
+            BASE_DIR / "match3d" / "models" / "omnipitch_yolo11s_pose.pt",
+        ):
+            if cand.exists():
+                wp = cand
+                break
+    return {
+        "ready": wp.exists(),
+        "weights_name": wp.name if wp.exists() else None,
+        "weights_mb": round(wp.stat().st_size / (1024 * 1024), 2) if wp.exists() else 0.0,
+    }
+
+
+def _launch_omnipitch_job(req: OmniPitchTestRequest) -> dict[str, Any]:
+    vpath = Path(req.video_path).expanduser().resolve()
+    if not vpath.exists():
+        raise HTTPException(status_code=404, detail=f"Video non trovato: {vpath}")
+    OMNIPITCH_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    job_id = f"op_{uuid.uuid4().hex[:8]}"
+    vid_name = f"omnipitch_{job_id}.mp4"
+    grid_name = f"omnipitch_{job_id}_grid.jpg"
+    out_vid = OMNIPITCH_OUT_DIR / vid_name
+    out_grid = OMNIPITCH_OUT_DIR / grid_name
+
+    with TACTICAL_LOCK:
+        TACTICAL_JOBS[job_id] = {
+            "job_id": job_id,
+            "kind": "omnipitch",
+            "status": "running",
+            "video_path": str(vpath),
+            "overall_pct": 0.0,
+            "message": f"Avvio OmniPitch End-to-End su {vpath.name}...",
+            "result": None,
+            "error": None,
+            "created_at": time.time(),
+            "updated_at": time.time(),
+        }
+
+    def _worker() -> None:
+        def cb(pct: float, msg: str) -> None:
+            with TACTICAL_LOCK:
+                if job_id in TACTICAL_JOBS:
+                    TACTICAL_JOBS[job_id]["overall_pct"] = round(pct, 1)
+                    TACTICAL_JOBS[job_id]["message"] = msg
+                    TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+
+        def is_cancelled() -> bool:
+            with TACTICAL_LOCK:
+                return bool(TACTICAL_JOBS.get(job_id, {}).get("cancel_requested", False))
+
+        try:
+            res = run_omnipitch_benchmark(
+                video_path=vpath,
+                start_sec=float(req.start_sec),
+                duration_sec=float(req.duration_sec),
+                target_fps=float(req.fps),
+                output_video=out_vid,
+                output_grid=out_grid,
+                banner_title=f"OmniPitch E2E ({vpath.stem[:24]})",
+                player_conf=float(req.player_conf),
+                ball_conf=float(req.ball_conf),
+                progress_cb=cb,
+                cancel_cb=is_cancelled,
+            )
+            if res.get("cancelled"):
+                with TACTICAL_LOCK:
+                    TACTICAL_JOBS[job_id]["status"] = "cancelled"
+                    TACTICAL_JOBS[job_id]["message"] = f"Analisi fermata dall'utente ({res.get('frames_processed', 0)} frame elaborati)."
+                    TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+                return
+            res["video_url"] = f"/api/omnipitch/media/{vid_name}"
+            res["grid_url"] = f"/api/omnipitch/media/{grid_name}"
+            with TACTICAL_LOCK:
+                TACTICAL_JOBS[job_id]["status"] = "done"
+                TACTICAL_JOBS[job_id]["overall_pct"] = 100.0
+                TACTICAL_JOBS[job_id]["message"] = "Test OmniPitch End-to-End completato!"
+                TACTICAL_JOBS[job_id]["result"] = res
+                TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+        except Exception as exc:
+            with TACTICAL_LOCK:
+                TACTICAL_JOBS[job_id]["status"] = "error"
+                TACTICAL_JOBS[job_id]["error"] = str(exc)
+                TACTICAL_JOBS[job_id]["message"] = f"Errore OmniPitch: {exc}"
+                TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return TACTICAL_JOBS[job_id]
+
+
+@app.post("/api/omnipitch/test")
+def omnipitch_test_local(req: OmniPitchTestRequest) -> dict[str, Any]:
+    return _launch_omnipitch_job(req)
+
+
+@app.post("/api/omnipitch/upload")
+async def omnipitch_test_upload(
+    file: UploadFile = File(...),
+    start_sec: float = Form(60.0),
+    duration_sec: float = Form(12.0),
+    fps: float = Form(25.0),
+) -> dict[str, Any]:
+    orig_name = Path(file.filename or f"match_{uuid.uuid4().hex[:6]}.mp4").name
+    safe_name = "".join(c if (c.isalnum() or c in ".-_ ") else "_" for c in orig_name).strip()
+    dest = UPLOAD_DIR / safe_name
+    if dest.exists():
+        dest = UPLOAD_DIR / f"{dest.stem}_{uuid.uuid4().hex[:4]}{dest.suffix}"
+    with open(dest, "wb") as out:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    await file.close()
+    return _launch_omnipitch_job(
+        OmniPitchTestRequest(
+            video_path=str(dest),
+            start_sec=float(start_sec),
+            duration_sec=float(duration_sec),
+            fps=float(fps),
+        )
+    )
+
+
+@app.post("/api/tactical/jobs/{job_id}/cancel")
+def tactical_cancel_job(job_id: str) -> dict[str, Any]:
+    with TACTICAL_LOCK:
+        if job_id not in TACTICAL_JOBS:
+            raise HTTPException(status_code=404, detail="Job not found")
+        TACTICAL_JOBS[job_id]["cancel_requested"] = True
+        TACTICAL_JOBS[job_id]["message"] = "Arresto in corso..."
+        TACTICAL_JOBS[job_id]["updated_at"] = time.time()
+        ev = TACTICAL_STOP_EVENTS.get(job_id)
+        if ev is not None:
+            ev.set()
+        return TACTICAL_JOBS[job_id]
+
+
+@app.get("/api/omnipitch/media/{filename}")
+def omnipitch_media(filename: str):
+    safe = Path(filename).name
+    target = (OMNIPITCH_OUT_DIR / safe).resolve()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Media non trovato")
+    media_type = "video/mp4" if target.suffix.lower() == ".mp4" else "image/jpeg"
+    return FileResponse(str(target), media_type=media_type)

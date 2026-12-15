@@ -74,12 +74,11 @@ echo.
 echo ============================================================================
 echo  Verifica Hardware & Modelli Offline
 echo ============================================================================
-"%VENV_PY%" -c "import torch, cv2, ultralytics, pathlib; print('PyTorch:', torch.__version__, '| CUDA:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'); print('YOLO11n:', pathlib.Path('match3d/models/yolo11n.pt').exists(), '| YOLO11s:', pathlib.Path('match3d/models/yolo11s.pt').exists())"
+"%VENV_PY%" -c "import torch, cv2, ultralytics, pathlib; print('PyTorch:', torch.__version__, '| CUDA:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'); print('YOLO11n:', pathlib.Path('match3d/models/yolo11n.pt').exists(), '| YOLO11s:', pathlib.Path('match3d/models/yolo11s.pt').exists(), '| Ball Pro (City-Tot):', pathlib.Path('match3d/models/ball_yolo11_martinjolif.pt').exists())"
 
 echo.
 echo Setup completato! Ora puoi:
-echo   - Fare doppio click su run_match3d.bat per aprire la Web App
-echo   - Oppure da Prompt dei Comandi lanciare un test su 3 partite ad alta precisione:
-echo       run_match3d.bat tactical-index "E:\Partite" --fps 2.0 --quality ultra --limit 3 --recursive --db "E:\tactical_db\tactical.sqlite"
+echo   - Fare doppio click su run_match3d.bat per aprire la Web App (Lavagna 2D + Palle Inattive + Database)
+echo   - Oppure fare doppio click su build_tactical_db_windows.bat per indicizzare le 1.500 partite (Solo Zone Indifendibili)
 echo.
 pause

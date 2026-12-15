@@ -43,3 +43,5 @@ colab_training/*.zip
 colab_training/extracted_dataset/
 match3d/models/yolo11n-pose.pt
 match3d/models/yolo11s-pose.pt
+match3d/models/omnipitch_yolo11_pose.pt
+match3d/models/omnipitch_yolo11s_pose.pt

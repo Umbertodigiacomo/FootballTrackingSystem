@@ -58,6 +58,7 @@ def main() -> None:
     p_ti.add_argument("--limit", type=int, default=None, help="Optional max number of NEW matches to process in this run (e.g., --limit 5 for quick testing before launching all 1500)")
     p_ti.add_argument("--db", default=None, help="Optional custom SQLite DB path (e.g., directly on the external HDD)")
     p_ti.add_argument("--recursive", action="store_true", help="Scan subfolders recursively")
+    p_ti.add_argument("--zones-only", action="store_true", help="Mega-DB mode (1500+ matches): save ONLY Zone Indifendibili & Attack Patterns (skips heavy 2D board files)")
     p_ti.add_argument("--resume-batch", default=None, help="Optional batch_id to resume explicitly")
 
     p_ts = sub.add_parser("tactical-scout", help="Scout a new opponent video against your local Zone Indifendibili DB")
@@ -190,6 +191,7 @@ def main() -> None:
             force=args.force,
             resume_batch_id=args.resume_batch,
             recursive=args.recursive,
+            zones_only=args.zones_only,
             progress_cb=tcb,
         )
         print("Batch result:", json.dumps(res, indent=2, default=str))
