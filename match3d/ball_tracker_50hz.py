@@ -1325,7 +1325,7 @@ def track_ball_50hz_clip(
     detector = DedicatedBallDetector(weights_path=weights_path, device=device)
     player_interp = BoardPlayerInterpolator(board_path) if (board_path and Path(board_path).exists()) else None
 
-    ref_pitch = build_reference_pitch_model(vpath)
+    ref_pitch = build_reference_pitch_model(vpath, start_sec=float(start_sec or 0.0), clip_duration_sec=float(duration_sec or 0.0))
     hom_tracker = PitchHomographyTracker(ref_pitch, ecc_every=10)
     hom_tracker.sift_every = 180
 

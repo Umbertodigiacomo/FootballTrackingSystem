@@ -400,7 +400,11 @@ def analyze_match_for_tactical_db(
     weights_use = _resolve_weights_for_quality(qcfg)
 
     report(3.0, f"Calibrazione geometria campo FIFA 105×68m ({Path(vpath).name})...")
-    ref_model = build_reference_pitch_model(vpath)
+    ref_model = build_reference_pitch_model(
+        vpath,
+        start_sec=float(start_sec or 0.0),
+        clip_duration_sec=float(clip_duration_sec) if (clip_duration_sec and float(clip_duration_sec) > 0) else None,
+    )
 
     if detector is None:
         tile_tag = f" {tile_grid[0]}×{tile_grid[1]} Patch SAHI" if tile_grid else ""
@@ -470,7 +474,7 @@ def analyze_match_for_tactical_db(
                 all_dets.append([])
                 sampled_meta.append((src_i, t_sec, segment_id, []))
                 valid_flags.append(False)
-            elif H_curr is None or align_sc < 0.14 or not _is_wide_tactical_homography(H_curr, frame_work.shape):
+            elif H_curr is None or align_sc < 0.06 or not _is_wide_tactical_homography(H_curr, frame_work.shape):
                 all_dets.append([])
                 sampled_meta.append((src_i, t_sec, segment_id, []))
                 valid_flags.append(False)
@@ -677,6 +681,9 @@ def analyze_match_for_tactical_db(
             }
         )
 
+    actual_clip_start = round(f_start / max(src_fps, 1.0), 2)
+    actual_clip_end = round(f_end / max(src_fps, 1.0), 2)
+    is_clip = bool((start_sec and float(start_sec) > 0.1) or (clip_duration_sec is not None and float(clip_duration_sec) > 0 and actual_clip_end < duration_sec - 2.0))
     board_2d = None
     if not zones_only:
         board_2d = {
@@ -691,6 +698,9 @@ def analyze_match_for_tactical_db(
                 "gk_left_hex": preset["team_left"]["gk_hex"] if preset else "#22C55E",
                 "gk_right_hex": preset["team_right"]["gk_hex"] if preset else "#F97316",
                 "duration_sec": round(duration_sec, 2),
+                "clip_start_sec": actual_clip_start,
+                "clip_end_sec": actual_clip_end,
+                "is_clip": is_clip,
                 "fps": round(eff_fps, 3),
                 "halftime_sec": round(sampled_meta[halftime_frame][1], 2) if (halftime_frame is not None and halftime_frame < len(sampled_meta)) else None,
             },

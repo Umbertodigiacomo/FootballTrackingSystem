@@ -802,12 +802,22 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
             )
             if stop_ev.is_set():
                 raise InterruptedError("Estrazione fermata dall'utente.")
+            if int(an.get("valid_tactical_frames", 0)) == 0:
+                raise RuntimeError(
+                    "Nessun frame di campo largo riconosciuto nella finestra scelta "
+                    "(verifica che il secondo di inizio corrisponda a gioco vivo e non a pre-partita/intervallo)."
+                )
 
             match_id = TACTICAL_DB.save_match_analysis(an, is_opponent_scout=False)
             bp = TACTICAL_DB.boards_dir / f"{match_id}.json.gz"
             ball_metrics = None
 
             if use_pro_ball and bp.exists():
+                import cv2 as _cv2
+                _c = _cv2.VideoCapture(str(vpath))
+                _src_fps = float(_c.get(_cv2.CAP_PROP_FPS) or 25.0)
+                _c.release()
+                _stride = max(1, int(round(_src_fps / float(ball_hz))))
                 clip_dur = (
                     float(req.duration_sec)
                     if (req.duration_sec and float(req.duration_sec) > 0)
@@ -819,7 +829,7 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
                     start_sec=float(req.start_sec or 0.0),
                     duration_sec=clip_dur,
                     board_path=bp,
-                    lockon_stride=(2 if ball_hz == 25 else 1),
+                    lockon_stride=_stride,
                     progress_cb=lambda p, m: set_prog(p1_weight + (p / 100.0) * 48.0, f"[2/2 Pallone {ball_hz}Hz] {m}"),
                 )
                 if stop_ev.is_set():

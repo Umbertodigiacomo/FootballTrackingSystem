@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 import cv2
@@ -285,12 +285,26 @@ def refine_homography_to_pitch_lines(
     coarse_map = _norm_blur(line_map, 3.8)
     fine_map = _norm_blur(line_map, 1.4)
 
+    def _is_sane_trapezoid(c: np.ndarray) -> bool:
+        top_w = float(c[1, 0] - c[0, 0])
+        bot_w = float(c[2, 0] - c[3, 0])
+        left_h = float(c[3, 1] - c[0, 1])
+        right_h = float(c[2, 1] - c[1, 1])
+        if top_w < max(60.0, 0.28 * w) or bot_w < max(80.0, 0.35 * w):
+            return False
+        if bot_w < 0.88 * top_w:
+            return False
+        if left_h < max(35.0, 0.16 * h) or right_h < max(35.0, 0.16 * h):
+            return False
+        if min(left_h, right_h) < 0.55 * max(left_h, right_h):
+            return False
+        if abs(float(c[1, 1] - c[0, 1])) > 0.22 * h or abs(float(c[2, 1] - c[3, 1])) > 0.22 * h:
+            return False
+        return True
+
     def eval_corners(delta_flat: np.ndarray, base_c: np.ndarray, rmap: np.ndarray) -> float:
         c = base_c + delta_flat.reshape(4, 2)
-        # Ensure sensible convex trapezoid ordering
-        if c[1, 0] <= c[0, 0] + 40 or c[2, 0] <= c[3, 0] + 40:
-            return 10.0
-        if c[3, 1] <= c[0, 1] + 30 or c[2, 1] <= c[1, 1] + 30:
+        if not _is_sane_trapezoid(c):
             return 10.0
         H = cv2.getPerspectiveTransform(pitch_corners.astype(np.float32), c.astype(np.float32)).astype(np.float64)
         proj = (H @ pts_h.T).T
@@ -300,13 +314,13 @@ def refine_homography_to_pitch_lines(
         u = proj[:, 0] / z
         v = proj[:, 1] / z
         valid = (u >= 1) & (u < w - 2) & (v >= 1) & (v < h - 2)
-        if valid.sum() < 0.65 * len(pts_h):
+        if valid.sum() < 0.50 * len(pts_h):
             return 5.0
         ui = np.round(u[valid]).astype(np.int32)
         vi = np.round(v[valid]).astype(np.int32)
         vals = rmap[vi, ui]
         coverage = valid.mean()
-        return -float(vals.mean() * (0.4 + 0.6 * coverage))
+        return -float(vals.mean() * (0.55 + 0.45 * coverage))
 
     # Stage 0: Coarse multi-parameter search strongly anchored on INTERIOR FIFA pitch markings
     # (halfway line, center circle, both penalty boxes, 6-yard boxes, penalty arcs) which sit on clean grass
@@ -323,9 +337,7 @@ def refine_homography_to_pitch_lines(
     pt_weights_fine = np.where(is_interior, 1.6, 1.0).astype(np.float64)
 
     def eval_corners_weighted(cand: np.ndarray, rmap: np.ndarray, weights: np.ndarray) -> float:
-        if cand[1, 0] <= cand[0, 0] + 40 or cand[2, 0] <= cand[3, 0] + 40:
-            return 10.0
-        if cand[3, 1] <= cand[0, 1] + 30 or cand[2, 1] <= cand[1, 1] + 30:
+        if not _is_sane_trapezoid(cand):
             return 10.0
         H = cv2.getPerspectiveTransform(pitch_corners.astype(np.float32), cand.astype(np.float32)).astype(np.float64)
         proj = (H @ pts_h.T).T
@@ -335,36 +347,53 @@ def refine_homography_to_pitch_lines(
         u = proj[:, 0] / z
         v = proj[:, 1] / z
         valid = (u >= 1) & (u < w - 2) & (v >= 1) & (v < h - 2)
-        if valid.sum() < 0.72 * len(pts_h):
+        if valid.sum() < 0.52 * len(pts_h):
             return 5.0
         ui = np.round(u[valid]).astype(np.int32)
         vi = np.round(v[valid]).astype(np.int32)
         wv = weights[valid]
         score_w = float((rmap[vi, ui] * wv).sum() / max(1e-6, wv.sum()))
         coverage = float(valid.mean())
-        return -score_w * (0.35 + 0.65 * coverage)
+        return -score_w * (0.55 + 0.45 * coverage)
 
     def eval_corners_powell(delta_flat: np.ndarray, base_c: np.ndarray, rmap: np.ndarray) -> float:
         return eval_corners_weighted(base_c + delta_flat.reshape(4, 2), rmap, pt_weights_fine)
 
-    # Build two complementary initial corner hypotheses to prevent skewed 1-sided local minima:
-    # (1) Fitted 4-edge trapezoid from _initial_pitch_corners_from_mask (clamped in-frame)
-    # (2) Symmetric pitch-centered trapezoid spanning the grass mask's vertical band
+    # Build three complementary initial corner hypotheses (allowing realistic off-canvas bottom corners on broadcast panoramas!):
+    # (1) Fitted 4-edge trapezoid from _initial_pitch_corners_from_mask (unclamped so off-canvas corners stay geometrically true!)
+    # (2) Symmetric trapezoid centered on the top touchline midpoint with standard broadcast perspective (bot_hw = 1.38 * top_hw)
+    # (3) Symmetric trapezoid centered on the strongest vertical halfway-line peak in line_map
     base_init = init_corners_img.copy()
-    base_init[3, 0] = max(0.0, base_init[3, 0])
-    base_init[2, 0] = min(float(w - 1), base_init[2, 0])
 
     top_y_est = float(0.5 * (base_init[0, 1] + base_init[1, 1]))
     bot_y_est = float(0.5 * (base_init[2, 1] + base_init[3, 1]))
-    mid_x_est = float(0.25 * (base_init[0, 0] + base_init[1, 0] + base_init[2, 0] + base_init[3, 0]))
-    top_hw = max(80.0, 0.46 * (base_init[1, 0] - base_init[0, 0]))
-    bot_hw = max(140.0, 0.46 * (base_init[2, 0] - base_init[3, 0]))
+    top_mid_est = float(0.5 * (base_init[0, 0] + base_init[1, 0]))
+    top_hw = max(120.0, 0.50 * (base_init[1, 0] - base_init[0, 0]))
+    bot_hw = max(top_hw * 1.15, min(top_hw * 1.65, 0.50 * (base_init[2, 0] - base_init[3, 0])))
     sym_init = np.array(
         [
-            [max(2.0, mid_x_est - top_hw), top_y_est],
-            [min(w - 3.0, mid_x_est + top_hw), top_y_est],
-            [min(w - 3.0, mid_x_est + bot_hw), bot_y_est],
-            [max(2.0, mid_x_est - bot_hw), bot_y_est],
+            [top_mid_est - top_hw, top_y_est],
+            [top_mid_est + top_hw, top_y_est],
+            [top_mid_est + top_hw * 1.38, bot_y_est],
+            [top_mid_est - top_hw * 1.38, bot_y_est],
+        ],
+        dtype=np.float64,
+    )
+    # Also find the strongest vertical white line near middle 40% (the halfway line!) for a rock-solid centered hypothesis
+    y_lo_m = max(0, int(top_y_est + 0.10 * (bot_y_est - top_y_est)))
+    y_hi_m = min(h, int(bot_y_est - 0.10 * (bot_y_est - top_y_est)))
+    x_lo_m, x_hi_m = int(0.30 * w), int(0.70 * w)
+    half_x = top_mid_est
+    if y_hi_m > y_lo_m + 15 and x_hi_m > x_lo_m + 20:
+        col_prof = coarse_map[y_lo_m:y_hi_m, x_lo_m:x_hi_m].mean(axis=0)
+        if col_prof.size > 0 and float(col_prof.max()) > 0.15:
+            half_x = float(x_lo_m + int(np.argmax(col_prof)))
+    half_init = np.array(
+        [
+            [half_x - top_hw, top_y_est],
+            [half_x + top_hw, top_y_est],
+            [half_x + bot_hw, bot_y_est],
+            [half_x - bot_hw, bot_y_est],
         ],
         dtype=np.float64,
     )
@@ -397,33 +426,36 @@ def refine_homography_to_pitch_lines(
                                 b_v = v
                                 b_c = cand
 
-        # Independent left-half & right-half width sweep around midpoint (prevents one side locking onto 6-yard box)
+        # Independent left/right width + horizontal shear sweep (aligns halfway line & both penalty boxes simultaneously!)
         b0 = b_c.copy()
         mid_top_x = 0.5 * (b0[0, 0] + b0[1, 0])
         mid_bot_x = 0.5 * (b0[2, 0] + b0[3, 0])
-        for s_l in (0.90, 0.95, 1.00, 1.05, 1.10):
-            for s_r in (0.90, 0.95, 1.00, 1.05, 1.10):
-                for d_bot_f in (-0.03, 0.0, 0.03):
+        for dx_bot_shear in (-0.14, -0.07, 0.0, 0.07, 0.14):
+            sh_b = dx_bot_shear * sx_span
+            for s_l in (0.85, 0.95, 1.05, 1.18, 1.32, 1.48):
+                for s_r in (0.85, 0.95, 1.05, 1.18, 1.32, 1.48):
                     cand = b0.copy()
                     cand[0, 0] = mid_top_x + (b0[0, 0] - mid_top_x) * s_l
-                    cand[3, 0] = mid_bot_x + (b0[3, 0] - mid_bot_x) * s_l
+                    cand[3, 0] = mid_bot_x + sh_b + (b0[3, 0] - mid_bot_x) * s_l
                     cand[1, 0] = mid_top_x + (b0[1, 0] - mid_top_x) * s_r
-                    cand[2, 0] = mid_bot_x + (b0[2, 0] - mid_bot_x) * s_r
-                    cand[2:, 1] += d_bot_f * sy
+                    cand[2, 0] = mid_bot_x + sh_b + (b0[2, 0] - mid_bot_x) * s_r
                     v = eval_corners_weighted(cand, coarse_map, pt_weights_s0)
                     if v < b_v:
                         b_v = v
                         b_c = cand
         return b_v, b_c
 
-    # Evaluate both starting hypotheses and run Stage 1+2 Powell on the best candidate(s)
-    v_a, c_a = _grid_search_basin(base_init)
-    v_b, c_b = _grid_search_basin(sym_init)
-    candidates = [c_a]
-    if float(np.linalg.norm(c_b - c_a)) > 12.0:
-        candidates.append(c_b)
+    # Evaluate all 3 starting hypotheses and run Stage 1+2 Powell on the best distinct candidate(s)
+    hyps = [_grid_search_basin(base_init), _grid_search_basin(sym_init), _grid_search_basin(half_init)]
+    hyps.sort(key=lambda x: x[0])
+    candidates = [hyps[0][1]]
+    for _, cand_h in hyps[1:]:
+        if all(float(np.linalg.norm(cand_h - prev_c)) > 16.0 for prev_c in candidates):
+            candidates.append(cand_h)
+            if len(candidates) >= 2:
+                break
 
-    best_final_c = c_a
+    best_final_c = candidates[0]
     best_final_obj = 1e9
     for start_c in candidates:
         res1 = minimize(
@@ -470,6 +502,7 @@ class ReferencePitchModel:
     ref_kp: list
     ref_des: np.ndarray | None
     camera_pos_3d: np.ndarray  # Approximate 3D camera position (x, y, z) in pitch meters
+    ref_keyframes: list[tuple[np.ndarray, list, np.ndarray]] = field(default_factory=list)
 
 
 def estimate_camera_3d_position(H_pitch_to_img: np.ndarray, img_shape: tuple[int, int]) -> np.ndarray:
@@ -512,15 +545,26 @@ def estimate_camera_3d_position(H_pitch_to_img: np.ndarray, img_shape: tuple[int
 def _detect_full_pitch_frame(
     video_path: str,
     n_samples: int = 50,
+    start_sec: float = 0.0,
+    clip_duration_sec: float | None = None,
 ) -> tuple[np.ndarray | None, float]:
     """Scan sampled frames to find a clean wide full-pitch frame if one exists in the video."""
     cap = cv2.VideoCapture(video_path)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
     if total <= 0:
         cap.release()
         return None, 0.0
 
-    indices = np.linspace(0, max(0, total - 2), min(n_samples, max(1, total)), dtype=int)
+    if clip_duration_sec is not None and clip_duration_sec > 0:
+        f0 = max(0, int(round(max(0.0, start_sec - 360.0) * fps)))
+        f1 = min(max(0, total - 2), int(round((start_sec + clip_duration_sec + 420.0) * fps)))
+        if f1 <= f0 + 50:
+            f0, f1 = 0, max(0, total - 2)
+    else:
+        f0, f1 = 0, max(0, total - 2)
+
+    indices = np.linspace(f0, f1, min(n_samples, max(1, f1 - f0 + 1)), dtype=int)
     best_frame = None
     best_score = 0.0
 
@@ -562,11 +606,24 @@ def _detect_full_pitch_frame(
 def _stitch_pitch_panorama(
     video_path: str,
     n_samples: int = 45,
-) -> np.ndarray:
-    """Stitch a player-free full-pitch panorama from panning frames of any match clip."""
+    start_sec: float = 0.0,
+    clip_duration_sec: float | None = None,
+) -> tuple[np.ndarray, list[tuple[np.ndarray, list, np.ndarray, float]]]:
+    """Stitch a player-free full-pitch panorama AND preserve crisp unblurred anchor keyframes for SIFT localization."""
     cap = cv2.VideoCapture(video_path)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    indices = np.linspace(0, max(0, total - 2), min(n_samples, max(1, total)), dtype=int)
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+    if clip_duration_sec is not None and clip_duration_sec > 0:
+        # Sample ~40% inside target clip (exact lighting!) + ~60% across same half (+-20 min) so BOTH penalty boxes stitch cleanly!
+        fc0 = max(0, int(round(max(0.0, start_sec) * fps)))
+        fc1 = min(max(0, total - 2), int(round((start_sec + clip_duration_sec) * fps)))
+        fs0 = max(0, int(round(max(0.0, start_sec - 900.0) * fps)))
+        fs1 = min(max(0, total - 2), int(round((start_sec + clip_duration_sec + 1400.0) * fps)))
+        idx_clip = np.linspace(fc0, max(fc0, fc1), max(14, int(n_samples * 0.40)), dtype=int)
+        idx_surr = np.linspace(fs0, max(fs0, fs1), max(24, n_samples - len(idx_clip)), dtype=int)
+        indices = np.unique(np.concatenate([idx_clip, idx_surr]))
+    else:
+        indices = np.linspace(0, max(0, total - 2), min(n_samples, max(1, total)), dtype=int)
 
     frames = []
     for idx in indices:
@@ -663,7 +720,7 @@ def _stitch_pitch_panorama(
         H_to_anchor[best_next] = best_H / best_H[2, 2]
         placed.append(best_next)
 
-    # Determine bounding box of warped frames (clipped to sensible panorama bounds)
+    # Reject outlier/perspective-exploded warps before computing clean panorama bounds!
     h0, w0 = frames[0].shape[:2]
     frame_corners = np.array([[0, 0], [w0, 0], [w0, h0], [0, h0]], dtype=np.float32).reshape(-1, 1, 2)
     all_pts = []
@@ -671,19 +728,27 @@ def _stitch_pitch_panorama(
     for i, H in enumerate(H_to_anchor):
         if H is None:
             continue
+        det = abs(np.linalg.det(H[:2, :2]))
+        if not (0.35 <= det <= 2.8):
+            continue
         wc = cv2.perspectiveTransform(frame_corners, H).reshape(-1, 2)
-        if np.any(np.abs(wc) > 4000):
+        if np.any(np.abs(wc) > 2600):
+            continue
+        # Reject extreme projective skew/tilt (aspect ratio blowup)
+        w_top = float(np.linalg.norm(wc[1] - wc[0]))
+        w_bot = float(np.linalg.norm(wc[2] - wc[3]))
+        if min(w_top, w_bot) < 0.30 * w0 or max(w_top, w_bot) > 2.6 * w0:
             continue
         all_pts.append(wc)
         valid_entries.append((i, H))
 
     all_pts_arr = np.vstack(all_pts)
-    x_min = max(-900.0, float(np.percentile(all_pts_arr[:, 0], 1)))
-    x_max = min(w0 + 900.0, float(np.percentile(all_pts_arr[:, 0], 99)))
-    y_min = max(-400.0, float(np.percentile(all_pts_arr[:, 1], 1)))
-    y_max = min(h0 + 400.0, float(np.percentile(all_pts_arr[:, 1], 99)))
+    x_min = max(-950.0, float(np.percentile(all_pts_arr[:, 0], 1.5)))
+    x_max = min(w0 + 950.0, float(np.percentile(all_pts_arr[:, 0], 98.5)))
+    y_min = max(-380.0, float(np.percentile(all_pts_arr[:, 1], 1.5)))
+    y_max = min(h0 + 380.0, float(np.percentile(all_pts_arr[:, 1], 98.5)))
 
-    # Scale down slightly if panorama is huge so optimization is fast & clean
+    # Keep sharp panorama scale so line refinement & SIFT stay crisp
     pano_w_raw = x_max - x_min
     pano_h_raw = y_max - y_min
     scale = min(1.0, 1280.0 / max(1.0, pano_w_raw))
@@ -699,11 +764,19 @@ def _stitch_pitch_panorama(
     )
 
     # Warp frames & take pixelwise median -> moving players vanish!
+    # Also record each crisp unblurred stitched keyframe's transform M (kf -> pano) + SIFT features!
     stack = []
+    kf_entries: list[tuple[np.ndarray, list, np.ndarray, float]] = []
     for i, H in valid_entries:
         M = T @ H
+        M /= M[2, 2]
         warped = cv2.warpPerspective(frames[i], M, (pano_w, pano_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
         stack.append(warped)
+        kp_i, des_i = feats[i]
+        if des_i is not None and len(des_i) >= 40:
+            ctr = M @ np.array([w0 * 0.5, h0 * 0.5, 1.0], dtype=np.float64)
+            cx_p = float(ctr[0] / ctr[2]) if abs(ctr[2]) > 1e-6 else pano_w * 0.5
+            kf_entries.append((M, kp_i, des_i, cx_p))
 
     # Masked median (ignore black border pixels)
     arr = np.stack(stack, axis=0)  # (K, H, W, 3)
@@ -721,32 +794,51 @@ def _stitch_pitch_panorama(
         med = np.nan_to_num(med, nan=0.0)
         pano[y0:y1] = np.clip(med, 0, 255).astype(np.uint8)
 
-    return pano
+    return pano, kf_entries
 
 
 def build_reference_pitch_model(
     video_path: str,
     reference_video_path: str | None = None,
+    start_sec: float = 0.0,
+    clip_duration_sec: float | None = None,
 ) -> ReferencePitchModel:
     """Automatically build and calibrate the full-pitch reference model for a match video."""
     # Try finding a clean wide full-pitch frame first (from video itself or parent match video)
     ref_bgr = None
     is_stitched = False
+    kf_raw: list[tuple[np.ndarray, list, np.ndarray, float]] = []
 
     if reference_video_path:
         ref_bgr, _ = _detect_full_pitch_frame(reference_video_path, n_samples=35)
     if ref_bgr is None:
-        ref_bgr, _ = _detect_full_pitch_frame(video_path, n_samples=45)
+        ref_bgr, _ = _detect_full_pitch_frame(
+            video_path, n_samples=45, start_sec=start_sec, clip_duration_sec=clip_duration_sec
+        )
 
     if ref_bgr is None:
-        # No single full-pitch frame -> automatically stitch a player-free pitch panorama!
-        ref_bgr = _stitch_pitch_panorama(video_path, n_samples=42)
+        # No single full-pitch frame -> automatically stitch a player-free pitch panorama + crisp anchor keyframes!
+        ref_bgr, kf_raw = _stitch_pitch_panorama(
+            video_path, n_samples=44, start_sec=start_sec, clip_duration_sec=clip_duration_sec
+        )
         is_stitched = True
 
     gmask = segment_grass_mask(ref_bgr)
     lmap = extract_white_line_map(ref_bgr, gmask, blur_sigma=1.5)
     init_corners = _initial_pitch_corners_from_mask(gmask, lmap)
     H_ref_to_pitch, score, corners_ref = refine_homography_to_pitch_lines(lmap, init_corners)
+
+    # If a clip-window stitch had lower line alignment (< 0.32), also try full-video panorama & keep the sharper calibration!
+    if is_stitched and clip_duration_sec is not None and clip_duration_sec > 0 and score < 0.32:
+        ref_full, kf_full = _stitch_pitch_panorama(video_path, n_samples=42, start_sec=0.0, clip_duration_sec=None)
+        gm_f = segment_grass_mask(ref_full)
+        lm_f = extract_white_line_map(ref_full, gm_f, blur_sigma=1.5)
+        ic_f = _initial_pitch_corners_from_mask(gm_f, lm_f)
+        H_f, sc_f, c_f = refine_homography_to_pitch_lines(lm_f, ic_f)
+        if sc_f > score + 0.03:
+            ref_bgr, kf_raw = ref_full, kf_full
+            H_ref_to_pitch, score, corners_ref = H_f, sc_f, c_f
+
     H_pitch_to_ref = np.linalg.inv(H_ref_to_pitch)
     H_pitch_to_ref /= H_pitch_to_ref[2, 2]
 
@@ -755,6 +847,20 @@ def build_reference_pitch_model(
     ref_mask = None if is_stitched else _make_hud_exclusion_mask(ref_bgr.shape)
     kp, des = sift.detectAndCompute(ref_gray, ref_mask)
     cam_pos = estimate_camera_3d_position(H_pitch_to_ref, ref_bgr.shape)
+
+    # Select up to 12 spatially diverse crisp unblurred keyframes spanning left-box -> center -> right-box!
+    ref_keyframes: list[tuple[np.ndarray, list, np.ndarray]] = []
+    if kf_raw:
+        kf_raw.sort(key=lambda x: x[3])
+        if len(kf_raw) > 12:
+            pick = np.linspace(0, len(kf_raw) - 1, 12, dtype=int)
+            kf_sel = [kf_raw[int(k)] for k in pick]
+        else:
+            kf_sel = kf_raw
+        for M_kf, kp_kf, des_kf, _ in kf_sel:
+            H_kf_to_pitch = H_ref_to_pitch @ M_kf
+            H_kf_to_pitch /= H_kf_to_pitch[2, 2]
+            ref_keyframes.append((H_kf_to_pitch, kp_kf, des_kf))
 
     return ReferencePitchModel(
         ref_bgr=ref_bgr,
@@ -767,6 +873,7 @@ def build_reference_pitch_model(
         ref_kp=kp,
         ref_des=des,
         camera_pos_3d=cam_pos,
+        ref_keyframes=ref_keyframes,
     )
 
 
@@ -787,28 +894,94 @@ class PitchHomographyTracker:
         self.frames_since_reanchor: int = 999
         self.frame_counter: int = 0
 
-    def _localize_against_ref_sift(self, gray: np.ndarray) -> tuple[np.ndarray | None, int]:
-        """Direct SIFT localization of current frame onto calibrated reference pitch image."""
-        if self.ref.ref_des is None:
+    def _match_sift_target(
+        self,
+        kp: list,
+        des: np.ndarray,
+        target_kp: list,
+        target_des: np.ndarray,
+        H_target_to_pitch: np.ndarray,
+        frame_shape: tuple[int, int],
+        ratio: float = 0.76,
+        min_inl: int = 12,
+        is_same_cam_kf: bool = False,
+    ) -> tuple[np.ndarray | None, int]:
+        if target_des is None or len(target_des) < 12:
             return None, 0
+        raw = self.bf.knnMatch(des, target_des, k=2)
+        good = [m for pair in raw if len(pair) == 2 for m, n_ in [pair] if m.distance < ratio * n_.distance]
+        if len(good) < min_inl:
+            return None, 0
+        src = np.float32([kp[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+        dst = np.float32([target_kp[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+        H_img_to_tgt, mask = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
+        if H_img_to_tgt is None or mask is None:
+            return None, 0
+        inl_mask = mask.ravel().astype(bool)
+        inl = int(inl_mask.sum())
+        if inl < min_inl:
+            return None, 0
+        # Reject collinear 1D matches (e.g. repeating LED sponsor strip along top touchline!)
+        h_f, w_f = frame_shape[:2]
+        inl_pts = src[inl_mask, 0, :]
+        if float(np.std(inl_pts[:, 1])) < 0.045 * h_f or float(np.std(inl_pts[:, 0])) < 0.06 * w_f:
+            return None, 0
+        det = float(np.linalg.det(H_img_to_tgt[:2, :2]))
+        if is_same_cam_kf and not (0.25 <= det <= 4.0):
+            return None, 0
+        if not is_same_cam_kf and not (0.08 <= det <= 8.0):
+            return None, 0
+        H_img_to_pitch = H_target_to_pitch @ H_img_to_tgt
+        if abs(H_img_to_pitch[2, 2]) < 1e-9:
+            return None, 0
+        H_img_to_pitch /= H_img_to_pitch[2, 2]
+        if not self._is_valid_pitch_homography(H_img_to_pitch, frame_shape):
+            return None, 0
+        return H_img_to_pitch, inl
+
+    def _localize_against_ref_sift(self, gray: np.ndarray, line_map: np.ndarray | None = None) -> tuple[np.ndarray | None, int]:
+        """Direct SIFT localization against calibrated reference panorama AND crisp unblurred anchor keyframes."""
         kp, des = self.sift.detectAndCompute(gray, _make_hud_exclusion_mask(gray.shape))
         if des is None or len(des) < 12:
             return None, 0
-        raw = self.bf.knnMatch(des, self.ref.ref_des, k=2)
-        good = [m for pair in raw if len(pair) == 2 for m, n_ in [pair] if m.distance < 0.75 * n_.distance]
-        if len(good) < 14:
+
+        cands: list[tuple[np.ndarray, int]] = []
+
+        # 1. Try matching against the full stitched reference panorama
+        if self.ref.ref_des is not None:
+            H_p, inl_p = self._match_sift_target(
+                kp, des, self.ref.ref_kp, self.ref.ref_des, self.ref.H_ref_to_pitch, gray.shape, ratio=0.75, min_inl=14, is_same_cam_kf=False
+            )
+            if H_p is not None:
+                cands.append((H_p, inl_p))
+
+        # 2. Match crisp unblurred anchor keyframes (immune to panorama median-blur, scale drop & lighting shift!)
+        if self.ref.ref_keyframes and (not cands or cands[0][1] < 35):
+            for H_kf, kf_kp, kf_des in self.ref.ref_keyframes:
+                H_k, inl_k = self._match_sift_target(
+                    kp, des, kf_kp, kf_des, H_kf, gray.shape, ratio=0.78, min_inl=12, is_same_cam_kf=True
+                )
+                if H_k is not None:
+                    cands.append((H_k, inl_k))
+                    if inl_k >= 55:
+                        break
+
+        if not cands:
             return None, 0
-        src = np.float32([kp[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
-        dst = np.float32([self.ref.ref_kp[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
-        H_img_to_ref, mask = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
-        if H_img_to_ref is None or mask is None:
-            return None, 0
-        inl = int(mask.sum())
-        if inl < 14:
-            return None, 0
-        H_img_to_pitch = self.ref.H_ref_to_pitch @ H_img_to_ref
-        H_img_to_pitch /= H_img_to_pitch[2, 2]
-        return H_img_to_pitch, inl
+
+        # Pick candidate maximizing actual FIFA white-line alignment + SIFT inlier support!
+        best_H, best_inl = cands[0]
+        if line_map is not None and len(cands) > 1:
+            best_comb = -1.0
+            for H_c, inl_c in cands:
+                sc_c, _ = self._score_line_alignment(line_map, H_c)
+                comb = sc_c + 0.004 * min(inl_c, 60)
+                if comb > best_comb:
+                    best_comb = comb
+                    best_H, best_inl = H_c, inl_c
+        elif len(cands) > 1:
+            best_H, best_inl = max(cands, key=lambda x: x[1])
+        return best_H, best_inl
 
     def _track_optical_flow(self, prev_gray: np.ndarray, curr_gray: np.ndarray, gmask: np.ndarray) -> tuple[np.ndarray | None, int]:
         """Compute frame-to-frame homography H_curr_to_prev via sparse LK optical flow."""
@@ -940,21 +1113,46 @@ class PitchHomographyTracker:
         return H_img_to_pitch, score_before
 
     def _is_valid_pitch_homography(self, H_img_to_pitch: np.ndarray, frame_shape: tuple[int, int]) -> bool:
-        """Sanity check that projected frame center sits near/on the pitch with sensible scale."""
+        """Strict geometric sanity check rejecting collinear wedges, flips, and degenerate warps."""
         h, w = frame_shape[:2]
-        center_px = np.array([w * 0.5, h * 0.55, 1.0])
-        p = H_img_to_pitch @ center_px
-        if abs(p[2]) < 1e-6:
+        # Project 5 control points: center + 4 inner quad corners
+        pts_px = np.array(
+            [
+                [w * 0.50, h * 0.55, 1.0],
+                [w * 0.15, h * 0.35, 1.0],
+                [w * 0.85, h * 0.35, 1.0],
+                [w * 0.85, h * 0.78, 1.0],
+                [w * 0.15, h * 0.78, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        proj = (H_img_to_pitch @ pts_px.T).T
+        if np.any(np.abs(proj[:, 2]) < 1e-5):
             return False
-        x, y = p[0] / p[2], p[1] / p[2]
-        if not (-15.0 <= x <= PITCH_LENGTH + 15.0 and -15.0 <= y <= PITCH_WIDTH + 15.0):
+        # All 5 points must stay on the same side of the camera plane (no horizon flip!)
+        if np.any(proj[:, 2] * proj[0, 2] <= 0):
             return False
-        # Check pixel scale at frame center (between 1.5 and 35 px per meter)
-        p_dx = H_img_to_pitch @ np.array([w * 0.5 + 10.0, h * 0.55, 1.0])
-        if abs(p_dx[2]) < 1e-6:
+        xy = proj[:, :2] / proj[:, 2:3]
+        cx, cy = float(xy[0, 0]), float(xy[0, 1])
+        if not (-18.0 <= cx <= PITCH_LENGTH + 18.0 and -18.0 <= cy <= PITCH_WIDTH + 18.0):
             return False
-        m_per_10px = math.hypot(p_dx[0] / p_dx[2] - x, p_dx[1] / p_dx[2] - y)
-        return 0.15 <= m_per_10px <= 7.0
+        # Top-to-bottom and left-to-right monotonic pitch orientation (prevents twisted wedges!)
+        tl, tr, br, bl = xy[1], xy[2], xy[3], xy[4]
+        span_top = float(np.hypot(tr[0] - tl[0], tr[1] - tl[1]))
+        span_bot = float(np.hypot(br[0] - bl[0], br[1] - bl[1]))
+        span_l = float(np.hypot(bl[0] - tl[0], bl[1] - tl[1]))
+        span_r = float(np.hypot(br[0] - tr[0], br[1] - tr[1]))
+        if min(span_top, span_bot) < 12.0 or max(span_top, span_bot) > 155.0:
+            return False
+        if min(span_l, span_r) < 10.0 or max(span_l, span_r) > 125.0:
+            return False
+        # Check positive (non-flipped) quad signed area in pitch coordinates
+        e1 = tr - tl
+        e2 = bl - tl
+        cross = float(e1[0] * e2[1] - e1[1] * e2[0])
+        if cross <= 80.0:
+            return False
+        return True
 
     def update(self, bgr: np.ndarray, force_reanchor: bool = False) -> tuple[np.ndarray | None, float, np.ndarray, np.ndarray]:
         """Estimate H_img_to_pitch for the current frame.
@@ -1003,7 +1201,7 @@ class PitchHomographyTracker:
         if need_sift:
             if lmap is None:
                 lmap = extract_white_line_map(bgr, gmask, blur_sigma=1.6)
-            H_sift, inl = self._localize_against_ref_sift(gray)
+            H_sift, inl = self._localize_against_ref_sift(gray, line_map=lmap)
             if H_sift is not None and self._is_valid_pitch_homography(H_sift, bgr.shape):
                 sc_sift, _ = self._score_line_alignment(lmap, H_sift)
                 if H_est is None or sc_sift > score_pred + 0.02:

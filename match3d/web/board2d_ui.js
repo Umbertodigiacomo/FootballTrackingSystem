@@ -51,6 +51,23 @@ function fmtClock(sec) {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
+function getBoardTimeWindow() {
+  const meta = b2d.board?.meta || {};
+  const frames = b2d.board?.frames || [];
+  const fullDur = Math.max(1, Number(meta.duration_sec || 1));
+  if (meta.is_clip && meta.clip_start_sec != null && meta.clip_end_sec != null && meta.clip_end_sec > meta.clip_start_sec) {
+    return { tStart: Number(meta.clip_start_sec), tEnd: Number(meta.clip_end_sec), span: Math.max(1, Number(meta.clip_end_sec) - Number(meta.clip_start_sec)), isClip: true };
+  }
+  if (frames.length >= 2) {
+    const f0 = Number(frames[0].t || 0);
+    const f1 = Number(frames[frames.length - 1].t || fullDur);
+    if (f0 > 15 && f1 < fullDur - 15) {
+      return { tStart: f0, tEnd: f1, span: Math.max(1, f1 - f0), isClip: true };
+    }
+  }
+  return { tStart: 0, tEnd: fullDur, span: fullDur, isClip: false };
+}
+
 function contrastText(hex) {
   const h = (hex || '#ffffff').replace('#', '');
   if (h.length !== 6) return '#0f172a';
@@ -821,23 +838,24 @@ function drawAnnotation(ctx, d, toX, toY) {
 // PLAYBACK & SYNC LOOP (60fps Video <-> 2D Tactical Board)
 // =========================================================================
 function syncFromTime(t, forceRebuildPawns = false) {
-  b2d.currentTime = t;
+  const win = getBoardTimeWindow();
+  const tClamped = Math.max(win.tStart, Math.min(win.tEnd, t));
+  b2d.currentTime = tClamped;
   const slider = document.getElementById('b2dSlider');
   const curEl = document.getElementById('b2dTimeCur');
-  if (curEl) curEl.textContent = fmtClock(t);
-  const dur = b2d.board?.meta?.duration_sec || 1;
+  if (curEl) curEl.textContent = fmtClock(tClamped);
   if (slider && document.activeElement !== slider) {
-    slider.value = String(Math.round((t / Math.max(1, dur)) * 1000));
+    slider.value = String(Math.round(((tClamped - win.tStart) / win.span) * 1000));
   }
 
   if (forceRebuildPawns || !b2d.pawnsModified) {
-    const { pawns, frameInfo } = buildPawnsAtTime(t);
+    const { pawns, frameInfo } = buildPawnsAtTime(tClamped);
     b2d.livePawns = pawns;
     b2d._lastFrameInfo = frameInfo;
     if (forceRebuildPawns) b2d.pawnsModified = false;
     updateFormationBadge(frameInfo);
   }
-  updateLiveTacticalPanel(t);
+  updateLiveTacticalPanel(tClamped);
   renderBoard2D();
 }
 
@@ -871,7 +889,16 @@ function b2dAnimLoop() {
   const video = document.getElementById('b2dVideo');
   const view = document.getElementById('board2dView');
   if (view && view.style.display !== 'none' && video && !video.paused && !video.ended) {
-    syncFromTime(video.currentTime, true);
+    const win = getBoardTimeWindow();
+    if (win.isClip && video.currentTime >= win.tEnd - 0.05) {
+      video.pause();
+      video.currentTime = win.tEnd;
+      b2d.isPaused = true;
+      updateModeStatusPill();
+      syncFromTime(win.tEnd, true);
+    } else {
+      syncFromTime(video.currentTime, true);
+    }
   }
   b2d.rafId = requestAnimationFrame(b2dAnimLoop);
 }
@@ -945,13 +972,15 @@ export async function openBoard2DMatch(matchId, seekSec = null, fromBundleName =
   b2d.isPaused = true;
 
   const meta = data.meta || {};
-  document.getElementById('b2dMatchTitle').textContent = meta.match_title || meta.video_name || 'Lavagna Tattica 2D';
-  document.getElementById('b2dTimeTot').textContent = fmtClock(meta.duration_sec || 0);
+  const win = getBoardTimeWindow();
+  const clipTag = win.isClip ? ` · Clip ${fmtClock(win.tStart)}–${fmtClock(win.tEnd)}` : '';
+  document.getElementById('b2dMatchTitle').textContent = (meta.match_title || meta.video_name || 'Lavagna Tattica 2D') + clipTag;
+  document.getElementById('b2dTimeTot').textContent = fmtClock(win.tEnd);
 
   // Load real match video synced via HTTP Range streaming!
   const video = document.getElementById('b2dVideo');
   const bmObj = bookmarkId ? (data.bookmarks || []).find((b) => b.bookmark_id === bookmarkId) : null;
-  const startT = bmObj ? bmObj.time_sec : (seekSec != null ? seekSec : (data.frames?.[0]?.t || 0));
+  const startT = bmObj ? bmObj.time_sec : (seekSec != null ? seekSec : (data.frames?.[0]?.t ?? win.tStart));
   const vUrl = `/api/video-stream?path=${encodeURIComponent(meta.video_path || '')}`;
   const onMeta = () => {
     try { video.currentTime = startT; } catch (_) {}
@@ -998,18 +1027,18 @@ async function populateBoardMatchDropdown() {
 function renderBoardTimelineMarkers() {
   const wrap = document.getElementById('b2dMarkers');
   if (!wrap || !b2d.board) return;
-  const dur = Math.max(1, b2d.board.meta?.duration_sec || 1);
+  const win = getBoardTimeWindow();
   const dots = [];
   for (const ep of b2d.board.episodes || []) {
-    const pct = Math.max(0, Math.min(100, (ep.t_start / dur) * 100));
+    const pct = Math.max(0, Math.min(100, ((ep.t_start - win.tStart) / win.span) * 100));
     dots.push(`<span class="b2d-dot ep" style="left:${pct}%" title="⚡ ${fmtClock(ep.t_start)} — ${ep.zone_name}"></span>`);
   }
   for (const sp of b2d.board.insights?.set_pieces || []) {
-    const pct = Math.max(0, Math.min(100, (sp.t_kick / dur) * 100));
+    const pct = Math.max(0, Math.min(100, ((sp.t_kick - win.tStart) / win.span) * 100));
     dots.push(`<span class="b2d-dot sp" style="left:${pct}%;background:#fde047;box-shadow:0 0 6px #facc15;" title="${sp.icon} ${fmtClock(sp.t_kick)} — ${sp.label_it}"></span>`);
   }
   for (const bm of b2d.board.bookmarks || []) {
-    const pct = Math.max(0, Math.min(100, (bm.time_sec / dur) * 100));
+    const pct = Math.max(0, Math.min(100, ((bm.time_sec - win.tStart) / win.span) * 100));
     dots.push(`<span class="b2d-dot bm" style="left:${pct}%" title="🔖 ${fmtClock(bm.time_sec)} — ${bm.title}"></span>`);
   }
   wrap.innerHTML = dots.join('');
@@ -1372,24 +1401,28 @@ export function initBoard2DUI() {
   document.getElementById('b2dPlayBtn')?.addEventListener('click', togglePlayPause);
   document.getElementById('b2dBack5')?.addEventListener('click', () => {
     if (!video) return;
-    video.currentTime = Math.max(0, video.currentTime - 5);
+    const win = getBoardTimeWindow();
+    video.currentTime = Math.max(win.tStart, video.currentTime - 5);
     syncFromTime(video.currentTime, true);
   });
   document.getElementById('b2dBackStep')?.addEventListener('click', () => {
     if (!video) return;
+    const win = getBoardTimeWindow();
     pauseForEditing();
-    video.currentTime = Math.max(0, video.currentTime - 0.5);
+    video.currentTime = Math.max(win.tStart, video.currentTime - 0.5);
     syncFromTime(video.currentTime, true);
   });
   document.getElementById('b2dFwdStep')?.addEventListener('click', () => {
     if (!video) return;
+    const win = getBoardTimeWindow();
     pauseForEditing();
-    video.currentTime = Math.min(video.duration || 99999, video.currentTime + 0.5);
+    video.currentTime = Math.min(win.tEnd, video.currentTime + 0.5);
     syncFromTime(video.currentTime, true);
   });
   document.getElementById('b2dFwd5')?.addEventListener('click', () => {
     if (!video) return;
-    video.currentTime = Math.min(video.duration || 99999, video.currentTime + 5);
+    const win = getBoardTimeWindow();
+    video.currentTime = Math.min(win.tEnd, video.currentTime + 5);
     syncFromTime(video.currentTime, true);
   });
   document.getElementById('b2dSpeed')?.addEventListener('change', (e) => {
@@ -1397,8 +1430,8 @@ export function initBoard2DUI() {
   });
   document.getElementById('b2dSlider')?.addEventListener('input', (e) => {
     if (!video || !b2d.board) return;
-    const dur = b2d.board.meta?.duration_sec || video.duration || 1;
-    const t = (Number(e.target.value) / 1000) * dur;
+    const win = getBoardTimeWindow();
+    const t = win.tStart + (Number(e.target.value) / 1000) * win.span;
     video.currentTime = t;
     syncFromTime(t, true);
   });
