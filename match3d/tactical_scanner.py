@@ -46,6 +46,7 @@ from .tactical_engine import (
 # Hardware-calibrated latency & accuracy presets (100% local offline weights: yolo11n.pt & yolo11s.pt)
 FAST_WEIGHTS_PATH = Path(__file__).resolve().parent / "models" / "yolo11n.pt"
 HIGH_WEIGHTS_PATH = Path(__file__).resolve().parent / "models" / "yolo11s.pt"
+PROPITCH_WEIGHTS_PATH = Path(__file__).resolve().parent / "models" / "propitch_det_yolo11.pt"
 
 QUALITY_PRESETS: list[dict[str, Any]] = [
     {
@@ -108,6 +109,9 @@ def get_quality_config(quality: str | None) -> dict[str, Any]:
 
 
 def _resolve_weights_for_quality(qcfg: dict[str, Any]) -> Path | None:
+    # Auto-upgrade to Colab-trained ProPitch 4-class football detector when installed in match3d/models/!
+    if qcfg["id"] != "fast" and PROPITCH_WEIGHTS_PATH.exists():
+        return PROPITCH_WEIGHTS_PATH
     cand = HIGH_WEIGHTS_PATH if qcfg["weights"] == "yolo11s.pt" else FAST_WEIGHTS_PATH
     if cand.exists():
         return cand

@@ -54,8 +54,32 @@ from .pitch_model import PITCH_LENGTH, PITCH_WIDTH, resize_frame_to_work
 
 UNIVERSAL_BALL_MODEL = Path(__file__).parent / "models" / "ball_yolo11_universal.pt"
 STARTER_BALL_MODEL = Path(__file__).parent / "models" / "ball_yolo11_martinjolif.pt"
+PROBALL_3FRAME_MODEL = Path(__file__).parent / "models" / "proball_3frame_yolo11.pt"
 DEFAULT_BALL_MODEL = UNIVERSAL_BALL_MODEL if UNIVERSAL_BALL_MODEL.exists() else STARTER_BALL_MODEL
 GRAVITY_MPS2 = 9.81
+
+
+def _make_3frame_stack_local(fr_prev: np.ndarray, fr_curr: np.ndarray, fr_next: np.ndarray) -> np.ndarray:
+    """Camera-stabilized [Gray(t-1), Gray(t), Gray(t+1)] motion-comet stack (bit-exact with Colab ProBall-3Frame training!)."""
+    g0 = cv2.cvtColor(fr_prev, cv2.COLOR_BGR2GRAY)
+    g1 = cv2.cvtColor(fr_curr, cv2.COLOR_BGR2GRAY)
+    g2 = cv2.cvtColor(fr_next, cv2.COLOR_BGR2GRAY)
+    H, W = g1.shape[:2]
+    sw, sh = 320, 180
+    sx, sy = W / float(sw), H / float(sh)
+    s0 = cv2.resize(g0, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    s1 = cv2.resize(g1, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    s2 = cv2.resize(g2, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    han = cv2.createHanningWindow((sw, sh), cv2.CV_32F)
+
+    def _al(src_g: np.ndarray, src_s: np.ndarray) -> np.ndarray:
+        (dx, dy), resp = cv2.phaseCorrelate(src_s * han, s1 * han)
+        if resp < 0.08 or abs(dx) > 45 or abs(dy) > 30:
+            return src_g
+        M = np.array([[1.0, 0.0, dx * sx], [0.0, 1.0, dy * sy]], dtype=np.float32)
+        return cv2.warpAffine(src_g, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+    return cv2.merge([_al(g0, s0), g1, _al(g2, s2)])
 
 
 def _clear_accel_cache(device: str) -> None:
@@ -368,7 +392,48 @@ class DedicatedBallDetector:
         self.device = _pick_device(device)
         self.use_half = self.device == "cuda"
         self.model = YOLO(str(self.weights_path))
+        # Auto-load Colab-trained ProBall-3Frame temporal motion-comet detector when installed!
+        self.model_3f = YOLO(str(PROBALL_3FRAME_MODEL)) if PROBALL_3FRAME_MODEL.exists() else None
         self._call_count = 0
+
+    def detect_grid_3x2_fused(
+        self,
+        fr_curr: np.ndarray,
+        tiles: list[tuple[int, int, int, int]],
+        fr_prev: Optional[np.ndarray] = None,
+        fr_next: Optional[np.ndarray] = None,
+        conf: float = 0.12,
+        imgsz: int = 640,
+    ) -> list[tuple[float, float, float, float]]:
+        """Run RGB ball detector AND fuse with ProBall-3Frame spatiotemporal comet detector when installed!"""
+        cands = self.detect_grid_3x2(fr_curr, tiles, conf=conf, imgsz=imgsz)
+        if self.model_3f is None or fr_prev is None or fr_next is None:
+            return cands
+        H, W = fr_curr.shape[:2]
+        scale_x = W / 1920.0
+        max_ball_px = max(24.0, 42.0 * scale_x)
+        stack = _make_3frame_stack_local(fr_prev, fr_curr, fr_next)
+        crops = [stack[y0:y1, x0:x1] for (x0, y0, x1, y1) in tiles]
+        kwargs: dict[str, Any] = dict(imgsz=imgsz, conf=conf, device=self.device, verbose=False, max_det=10)
+        if self.use_half:
+            kwargs["half"] = True
+        results = []
+        for i in range(0, len(crops), 4):
+            results.extend(self.model_3f.predict(crops[i : i + 4], **kwargs))
+        self._maybe_gc()
+        for (x0, y0, _, _), r in zip(tiles, results):
+            if r.boxes is None or len(r.boxes) == 0:
+                continue
+            for box, cf in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy()):
+                bw, bh = float(box[2] - box[0]), float(box[3] - box[1])
+                sz = max(bw, bh)
+                if sz > max_ball_px or min(bw, bh) < 2.0:
+                    continue
+                u, v = float(x0 + 0.5 * (box[0] + box[2])), float(y0 + 0.5 * (box[1] + box[3]))
+                if not _is_tv_overlay(u, v, W, H):
+                    # Boost corroborated spatiotemporal comet confidence cleanly
+                    cands.append((u, v, min(0.99, float(cf) * 1.12), sz))
+        return _dedup_dets(cands, radius=max(12.0, 18.0 * scale_x))
 
     def _maybe_gc(self) -> None:
         self._call_count += 1
@@ -491,9 +556,10 @@ class BoardPlayerInterpolator:
             if fr.get("gkr"):
                 entries.append(("GKR", fr["gkr"]))
             for team, p in entries:
-                if len(p) < 4:
+                if len(p) < 3:
                     continue
-                x_m, y_m, num, name = float(p[0]), float(p[1]), int(p[2]), str(p[3])
+                x_m, y_m, num = float(p[0]), float(p[1]), int(p[2])
+                name = str(p[3]) if len(p) > 3 and p[3] else f"#{num}"
                 pid = f"{team}_{num}_{name}"
                 if pid not in tracks:
                     tracks[pid] = {"team": team, "num": num, "name": name, "t": [], "x": [], "y": []}
@@ -1360,17 +1426,50 @@ def track_ball_50hz_clip(
 
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
     anc_ptr = 0
-    for rel_i in range(N):
+    step_3f = max(1, int(round(fps / 25.0)))
+    use_3f = detector.model_3f is not None
+    buf_prev_3f: Optional[np.ndarray] = None
+    buf_curr_3f: Optional[np.ndarray] = None
+    loop_end = (N + step_3f) if use_3f else N
+    for rel_i in range(loop_end):
         if not cap.grab():
-            break
-        if anc_ptr < n_anc and rel_i == anchor_indices[anc_ptr]:
+            if use_3f and anc_ptr < n_anc and buf_curr_3f is not None:
+                # Flush final anchor cleanly if video ended before +step_3f
+                pass
+            else:
+                break
+        if use_3f and anc_ptr < n_anc:
+            tgt = anchor_indices[anc_ptr]
+            if rel_i == tgt - step_3f:
+                ok_p, fr_p = cap.retrieve()
+                if ok_p and fr_p is not None:
+                    buf_prev_3f = fr_p
+            if rel_i == tgt:
+                ok_c, fr_c = cap.retrieve()
+                if ok_c and fr_c is not None:
+                    buf_curr_3f = fr_c
+                if tgt + step_3f < loop_end:
+                    continue
+            if rel_i != min(tgt + step_3f, loop_end - 1) or buf_curr_3f is None:
+                continue
+            ok_n, fr_n = cap.retrieve()
+            frame = buf_curr_3f
+            fr_prev_use = buf_prev_3f if buf_prev_3f is not None else frame
+            fr_next_use = fr_n if (ok_n and fr_n is not None) else frame
+            buf_curr_3f = None
+        else:
+            if not (anc_ptr < n_anc and rel_i == anchor_indices[anc_ptr]):
+                continue
             ok, frame = cap.retrieve()
             if not ok or frame is None:
                 break
+            fr_prev_use, fr_next_use = None, None
+
+        if True:
             if anc_ptr % 2 == 0 or H_anc[max(0, anc_ptr - 1)] is None:
                 w_img = resize_frame_to_work(frame)
                 H_cur, sc_h, gmask, _ = hom_tracker.update(w_img, force_reanchor=(anc_ptr == 0))
-                if H_cur is not None and sc_h >= 0.14 and float((gmask > 0).mean()) >= 0.25:
+                if H_cur is not None and sc_h >= 0.06 and float((gmask > 0).mean()) >= 0.25:
                     H_cur = H_cur.astype(np.float64)
                     H_anc[anc_ptr] = H_cur
                     try:
@@ -1385,7 +1484,10 @@ def track_ball_50hz_clip(
                 H_anc[anc_ptr] = H_anc[anc_ptr - 1]
                 H_inv_anc[anc_ptr] = H_inv_anc[anc_ptr - 1]
 
-            dets = detector.detect_grid_3x2(frame, tiles_3x2, conf=0.12, imgsz=640)
+            if use_3f:
+                dets = detector.detect_grid_3x2_fused(frame, tiles_3x2, fr_prev=fr_prev_use, fr_next=fr_next_use, conf=0.12, imgsz=640)
+            else:
+                dets = detector.detect_grid_3x2(frame, tiles_3x2, conf=0.12, imgsz=640)
             cur_gray_full = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             cur_gray_half = cv2.resize(cur_gray_full, (half_w, half_h), interpolation=cv2.INTER_AREA)
 

@@ -240,6 +240,18 @@ class NeuralFootballDetector:
         self.use_half = self.device == "cuda"
 
         self.model = YOLO(str(self.weights_path))
+        # Auto-detect our Colab-trained 4-class ProPitch model (`0:player, 1:goalkeeper, 2:referee, 3:ball`)
+        # vs standard COCO (`0:person, 32:sports ball`)!
+        names_vals = {str(v).lower() for v in (getattr(self.model, "names", {}) or {}).values()}
+        self.is_propitch_4class = ("player" in names_vals and "ball" in names_vals and len(names_vals) <= 6)
+        if self.is_propitch_4class:
+            self.person_cls_ids = {0, 1, 2}
+            self.ball_cls_id = 3
+            self.target_classes = [0, 1, 2, 3]
+        else:
+            self.person_cls_ids = {0}
+            self.ball_cls_id = 32
+            self.target_classes = [0, 32]
         # Warmup once (exact tile batch size when SAHI tiling is enabled!) so first real frame has zero JIT stall
         pred_kw = {"half": True} if self.use_half else {}
         if self.tile_grid:
@@ -249,7 +261,7 @@ class NeuralFootballDetector:
                 dummies,
                 imgsz=self.imgsz,
                 conf=0.25,
-                classes=[0, 32],
+                classes=self.target_classes,
                 device=self.device,
                 verbose=False,
                 **pred_kw,
@@ -260,7 +272,7 @@ class NeuralFootballDetector:
                 dummy,
                 imgsz=self.imgsz,
                 conf=0.25,
-                classes=[0, 32],
+                classes=self.target_classes,
                 device=self.device,
                 verbose=False,
                 **pred_kw,
@@ -332,7 +344,7 @@ class NeuralFootballDetector:
                 imgsz=self.imgsz,
                 conf=min_conf,
                 iou=self.iou,
-                classes=[0, 32],
+                classes=self.target_classes,
                 device=self.device,
                 verbose=False,
                 **pred_kw,
@@ -348,10 +360,10 @@ class NeuralFootballDetector:
                 t_cf = r.boxes.conf.cpu().numpy()
                 for bx, cl, cf in zip(t_xy, t_cls, t_cf):
                     gx1, gy1, gx2, gy2 = float(bx[0] + tx0), float(bx[1] + ty0), float(bx[2] + tx0), float(bx[3] + ty0)
-                    if cl == 0 and cf >= self.person_conf:
+                    if int(cl) in self.person_cls_ids and cf >= self.person_conf:
                         p_boxes.append([gx1, gy1, gx2, gy2])
                         p_scores.append(float(cf))
-                    elif cl == 32 and cf >= self.ball_conf:
+                    elif int(cl) == self.ball_cls_id and cf >= self.ball_conf:
                         b_boxes.append([gx1, gy1, gx2, gy2])
                         b_scores.append(float(cf))
 
@@ -370,7 +382,7 @@ class NeuralFootballDetector:
                 b_sc = np.asarray(b_scores, dtype=np.float32)
                 for idx in _nms_ios_iou(b_arr, b_sc, iou_thr=0.35, ios_thr=0.60):
                     merged_xy.append(b_arr[idx])
-                    merged_cls.append(32)
+                    merged_cls.append(self.ball_cls_id)
                     merged_cf.append(float(b_sc[idx]))
 
             if not merged_xy:
@@ -384,7 +396,7 @@ class NeuralFootballDetector:
                 imgsz=self.imgsz,
                 conf=min_conf,
                 iou=self.iou,
-                classes=[0, 32],
+                classes=self.target_classes,
                 device=self.device,
                 verbose=False,
                 **pred_kw,
@@ -411,7 +423,7 @@ class NeuralFootballDetector:
             if bw_src < 2.0 or bh_src < 2.0:
                 continue
 
-            if cls_id == 32:
+            if int(cls_id) == self.ball_cls_id:
                 # Neural sports ball candidate!
                 if conf < self.ball_conf:
                     continue
