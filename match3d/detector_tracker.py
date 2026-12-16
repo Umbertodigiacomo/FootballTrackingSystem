@@ -33,6 +33,7 @@ class RawDetection:
     shorts_lab: np.ndarray | None = None  # (3,) float32 SHORTS CIELAB [L, a, b]
     kit_feat: np.ndarray | None = None    # (6,) float32 weighted 2-zone kit descriptor
     team_conf: float = 1.0                # [0..1] separation confidence between the two outfield kits
+    neural_role: str | None = None        # Optional neural detector class: "player", "goalkeeper", "referee"
 
 
 @dataclass
@@ -483,6 +484,8 @@ def classify_teams_and_roles(
         feats, bgrs, labs, xs = [], [], [], []
         for fi in range(end_f):
             for d in all_frame_dets[fi]:
+                if getattr(d, "neural_role", None) in ("goalkeeper", "referee"):
+                    continue
                 if 13.0 <= d.x_m <= PITCH_LENGTH - 13.0 and d.conf >= min_conf:
                     feats.append(_get_kit_feat(d))
                     bgrs.append(d.bgr)
@@ -625,10 +628,12 @@ def classify_teams_and_roles(
 
                 md_l, md_r, _ = f_sc[di]
                 min_md = min(md_l, md_r)
-                is_color_outlier = d.team in ("outlier", "referee") or min_md > 1.95
+                is_neural_gk = getattr(d, "neural_role", None) == "goalkeeper"
+                is_color_outlier = is_neural_gk or d.team in ("outlier", "referee") or min_md > 1.95
                 if is_color_outlier:
-                    # Prefer strongly distinct kit close to goal mouth
-                    sc = dist_goal - 2.4 * min(min_md, 4.5) + 0.12 * abs(d.y_m - PITCH_WIDTH * 0.5)
+                    # Prefer neural goalkeeper + strongly distinct kit close to goal mouth
+                    gk_bonus = -9.0 if is_neural_gk else 0.0
+                    sc = dist_goal + gk_bonus - 2.4 * min(min_md, 4.5) + 0.12 * abs(d.y_m - PITCH_WIDTH * 0.5)
                     if sc < best_out_score:
                         best_out_score = sc
                         best_out_i = di
@@ -651,17 +656,25 @@ def classify_teams_and_roles(
         if rgk_i is not None and rgk_i != lgk_i:
             dets[rgk_i].team = "gk_left" if swapped else "gk_right"
 
-        # Single referee per frame: keep best referee candidate, reassign extra outliers to nearer outfield team
-        ref_indices = [di for di, d in enumerate(dets) if d.team in ("referee", "outlier")]
+        # Single referee per frame: honor neural referee class first, then best color outlier!
+        ref_indices = [
+            di for di, d in enumerate(dets)
+            if (d.team in ("referee", "outlier") or getattr(d, "neural_role", None) == "referee")
+            and di not in (lgk_i, rgk_i)
+        ]
         if ref_indices:
-            if ref_center is not None:
-                ref_indices.sort(key=lambda di: f_sc[di][2])
-            else:
-                # Pick strongest outfield color outlier closest to midfield
-                ref_indices.sort(key=lambda di: -min(f_sc[di][0], f_sc[di][1]) + 0.02 * abs(dets[di].x_m - PITCH_LENGTH * 0.5))
+            def _ref_rank(di: int) -> float:
+                nr_bonus = -10.0 if getattr(dets[di], "neural_role", None) == "referee" else 0.0
+                if ref_center is not None:
+                    return nr_bonus + f_sc[di][2]
+                return nr_bonus - min(f_sc[di][0], f_sc[di][1]) + 0.02 * abs(dets[di].x_m - PITCH_LENGTH * 0.5)
+            ref_indices.sort(key=_ref_rank)
             best_ref = ref_indices[0]
-            # Only label as referee if genuinely distinct from both outfield teams
-            if ref_center is not None and f_sc[best_ref][2] < 2.7:
+            # Label as referee if neural referee OR genuinely distinct from both outfield teams
+            if getattr(dets[best_ref], "neural_role", None) == "referee":
+                dets[best_ref].team = "referee"
+                extras = ref_indices[1:]
+            elif ref_center is not None and f_sc[best_ref][2] < 2.7:
                 dets[best_ref].team = "referee"
                 extras = ref_indices[1:]
             elif min(f_sc[best_ref][0], f_sc[best_ref][1]) > max(left_out_thr, right_out_thr) * 0.95:
@@ -673,6 +686,24 @@ def classify_teams_and_roles(
             for di in extras:
                 md_l, md_r, _ = f_sc[di]
                 dets[di].team = "team_left" if md_l <= md_r else "team_right"
+
+    # Pass 3: Spatial-temporal team consistency (prevents 1-frame shadow/backlight team flips!)
+    for fi in range(1, n_frames - 1):
+        prev_d = [d for d in all_frame_dets[fi - 1] if d.team in ("team_left", "team_right") and d.team_conf >= 0.22]
+        next_d = [d for d in all_frame_dets[fi + 1] if d.team in ("team_left", "team_right") and d.team_conf >= 0.22]
+        if not prev_d or not next_d:
+            continue
+        for d in all_frame_dets[fi]:
+            if d.team not in ("team_left", "team_right") or d.team_conf >= 0.22:
+                continue
+            p_near = min(prev_d, key=lambda q: math.hypot(d.x_m - q.x_m, d.y_m - q.y_m))
+            n_near = min(next_d, key=lambda q: math.hypot(d.x_m - q.x_m, d.y_m - q.y_m))
+            if (
+                p_near.team == n_near.team
+                and math.hypot(d.x_m - p_near.x_m, d.y_m - p_near.y_m) <= 3.2
+                and math.hypot(d.x_m - n_near.x_m, d.y_m - n_near.y_m) <= 3.2
+            ):
+                d.team = p_near.team
 
     return {
         "team_left_hex": _bgr_to_hex(left_bgr),

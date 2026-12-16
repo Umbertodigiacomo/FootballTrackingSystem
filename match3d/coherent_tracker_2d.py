@@ -187,7 +187,8 @@ def track_team_coherent_2d(
     times: np.ndarray,
     segs: np.ndarray,
     max_slots: int = 10,
-) -> list[list[list[float]]]:
+    viewports: list[np.ndarray | None] | None = None,
+) -> list[list[list[Any]]]:
     """Build 100% teleport-free, velocity-consistent 2D player trajectories (up to 10 outfield slots per team).
 
     Pipeline:
@@ -431,13 +432,25 @@ def track_team_coherent_2d(
         smooth_y[new_k] = sy
         smooth_v[new_k] = sv
 
-    # Assemble per-frame compact pawn lists [[x, y, slot_num], ...]
-    out_frames: list[list[list[float]]] = []
+    # --- STAGE D: Viewport-Aware Off-Screen Ghost Imputation (Level 1 Physics + Level 2 Transformer!) ---
+    if viewports is not None and len(viewports) == n:
+        from .offscreen_imputation import apply_offscreen_ghost_imputation
+        smooth_x, smooth_y, smooth_v, smooth_ghost = apply_offscreen_ghost_imputation(
+            smooth_x, smooth_y, smooth_v, times, segs, viewports=viewports, max_ghost_sec=12.0
+        )
+    else:
+        smooth_ghost = np.zeros_like(smooth_v)
+
+    # Assemble per-frame compact pawn lists: [[x, y, slot_num], ...] or [[x, y, slot_num, "", 1], ...] for off-screen ghosts
+    out_frames: list[list[list[Any]]] = []
     for i in range(n):
-        fp = []
+        fp: list[list[Any]] = []
         for k in range(max_slots):
             if smooth_v[k, i]:
-                fp.append([round(float(smooth_x[k, i]), 2), round(float(smooth_y[k, i]), 2), k + 2])
+                if smooth_ghost[k, i]:
+                    fp.append([round(float(smooth_x[k, i]), 2), round(float(smooth_y[k, i]), 2), k + 2, "", 1])
+                else:
+                    fp.append([round(float(smooth_x[k, i]), 2), round(float(smooth_y[k, i]), 2), k + 2])
         out_frames.append(fp)
     return out_frames
 

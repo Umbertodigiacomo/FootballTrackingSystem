@@ -54,7 +54,9 @@ from .pitch_model import PITCH_LENGTH, PITCH_WIDTH, resize_frame_to_work
 
 UNIVERSAL_BALL_MODEL = Path(__file__).parent / "models" / "ball_yolo11_universal.pt"
 STARTER_BALL_MODEL = Path(__file__).parent / "models" / "ball_yolo11_martinjolif.pt"
-PROBALL_3FRAME_MODEL = Path(__file__).parent / "models" / "proball_3frame_yolo11.pt"
+PROBALL_3FRAME_V2_MODEL = Path(__file__).parent / "models" / "proball_3frame_v2_yolo11.pt"
+PROBALL_3FRAME_V1_MODEL = Path(__file__).parent / "models" / "proball_3frame_yolo11.pt"
+PROBALL_3FRAME_MODEL = PROBALL_3FRAME_V2_MODEL if PROBALL_3FRAME_V2_MODEL.exists() else PROBALL_3FRAME_V1_MODEL
 DEFAULT_BALL_MODEL = UNIVERSAL_BALL_MODEL if UNIVERSAL_BALL_MODEL.exists() else STARTER_BALL_MODEL
 GRAVITY_MPS2 = 9.81
 

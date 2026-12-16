@@ -47,4 +47,7 @@ match3d/models/omnipitch_yolo11_pose.pt
 match3d/models/omnipitch_yolo11s_pose.pt
 match3d/models/pitch_keypoints_yolo.pt
 match3d/models/propitch_det_yolo11.pt
+match3d/models/propitch_rtdetr.pt
 match3d/models/proball_3frame_yolo11.pt
+match3d/models/proball_3frame_v2_yolo11.pt
+match3d/models/offscreen_imputation_net.pt

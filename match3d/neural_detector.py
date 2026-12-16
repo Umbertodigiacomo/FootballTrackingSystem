@@ -242,19 +242,30 @@ class NeuralFootballDetector:
             self.device = "cpu"
         self.use_half = self.device == "cuda"
 
-        self.model = YOLO(str(self.weights_path))
-        # Auto-detect our Colab-trained 4-class ProPitch model (`0:player, 1:goalkeeper, 2:referee, 3:ball`)
+        # Auto-select RTDETR (Zero-NMS Transformer!) vs standard YOLO seamlessly by weights filename
+        if "rtdetr" in self.weights_path.name.lower():
+            from ultralytics import RTDETR
+            self.model = RTDETR(str(self.weights_path))
+            self.is_rtdetr = True
+        else:
+            self.model = YOLO(str(self.weights_path))
+            self.is_rtdetr = False
+        # Auto-detect our Colab-trained 4-class ProPitch/RT-DETR model (`0:player, 1:goalkeeper, 2:referee, 3:ball`)
         # vs standard COCO (`0:person, 32:sports ball`)!
         names_vals = {str(v).lower() for v in (getattr(self.model, "names", {}) or {}).values()}
         self.is_propitch_4class = ("player" in names_vals and "ball" in names_vals and len(names_vals) <= 6)
         if self.is_propitch_4class:
             self.person_cls_ids = {0, 1, 2}
+            self.role_by_cls = {0: "player", 1: "goalkeeper", 2: "referee"}
             self.ball_cls_id = 3
             self.target_classes = [0, 1, 2, 3]
         else:
             self.person_cls_ids = {0}
+            self.role_by_cls = {}
             self.ball_cls_id = 32
             self.target_classes = [0, 32]
+        # Far-side 2-tile zoom boost when running full-frame ProPitch/RT-DETR (fixes small far-side players y<12m!)
+        self.far_side_boost = self.is_propitch_4class and (self.tile_grid is None)
         # Warmup once (exact tile batch size when SAHI tiling is enabled!) so first real frame has zero JIT stall
         pred_kw = {"half": True} if self.use_half else {}
         if self.tile_grid:
@@ -353,7 +364,7 @@ class NeuralFootballDetector:
                 **pred_kw,
             )
 
-            p_boxes, p_scores = [], []
+            p_boxes, p_scores, p_roles = [], [], []
             b_boxes, b_scores = [], []
             for (tx0, ty0, _, _), r in zip(tiles_coords, res_list):
                 if r.boxes is None or len(r.boxes) == 0:
@@ -366,6 +377,7 @@ class NeuralFootballDetector:
                     if int(cl) in self.person_cls_ids and cf >= self.person_conf:
                         p_boxes.append([gx1, gy1, gx2, gy2])
                         p_scores.append(float(cf))
+                        p_roles.append(int(cl))
                     elif int(cl) == self.ball_cls_id and cf >= self.ball_conf:
                         b_boxes.append([gx1, gy1, gx2, gy2])
                         b_scores.append(float(cf))
@@ -376,9 +388,9 @@ class NeuralFootballDetector:
             if p_boxes:
                 p_arr = np.asarray(p_boxes, dtype=np.float32)
                 p_sc = np.asarray(p_scores, dtype=np.float32)
-                for idx in _nms_ios_iou(p_arr, p_sc, iou_thr=0.45, ios_thr=0.65):
+                for idx in _nms_ios_iou(p_arr, p_sc, iou_thr=0.52, ios_thr=0.72):
                     merged_xy.append(p_arr[idx])
-                    merged_cls.append(0)
+                    merged_cls.append(p_roles[idx])
                     merged_cf.append(float(p_sc[idx]))
             if b_boxes:
                 b_arr = np.asarray(b_boxes, dtype=np.float32)
@@ -405,19 +417,85 @@ class NeuralFootballDetector:
                 **pred_kw,
             )[0]
 
-            if res.boxes is None or len(res.boxes) == 0:
-                return [], []
+            p_boxes, p_scores, p_roles = [], [], []
+            b_boxes, b_scores = [], []
+            if res.boxes is not None and len(res.boxes) > 0:
+                for bx, cl, cf in zip(
+                    res.boxes.xyxy.cpu().numpy(),
+                    res.boxes.cls.cpu().numpy().astype(int),
+                    res.boxes.conf.cpu().numpy(),
+                ):
+                    if int(cl) in self.person_cls_ids and cf >= self.person_conf:
+                        p_boxes.append([float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3])])
+                        p_scores.append(float(cf))
+                        p_roles.append(int(cl))
+                    elif int(cl) == self.ball_cls_id and cf >= self.ball_conf:
+                        b_boxes.append([float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3])])
+                        b_scores.append(float(cf))
 
-            xyxy = res.boxes.xyxy.cpu().numpy()
-            cls_ids = res.boxes.cls.cpu().numpy().astype(int)
-            confs = res.boxes.conf.cpu().numpy()
+            # Hybrid Far-Side Zoom Boost: 2 overlapping crops across far touchline (y=8%..56% H) -> 2.4x pixel detail!
+            if getattr(self, "far_side_boost", False) and src_w >= 960 and src_h >= 540:
+                fy0, fy1 = int(0.08 * src_h), int(0.56 * src_h)
+                far_tiles = [
+                    (0, fy0, int(0.56 * src_w), fy1),
+                    (int(0.44 * src_w), fy0, src_w, fy1),
+                ]
+                far_crops = [bgr_full[ty0:ty1, tx0:tx1] for (tx0, ty0, tx1, ty1) in far_tiles]
+                far_res = self.model.predict(
+                    far_crops,
+                    imgsz=min(self.imgsz, 800),
+                    conf=min_conf,
+                    iou=self.iou,
+                    classes=self.target_classes,
+                    device=self.device,
+                    verbose=False,
+                    **pred_kw,
+                )
+                for (tx0, ty0, _, _), r in zip(far_tiles, far_res):
+                    if r.boxes is None or len(r.boxes) == 0:
+                        continue
+                    for bx, cl, cf in zip(
+                        r.boxes.xyxy.cpu().numpy(),
+                        r.boxes.cls.cpu().numpy().astype(int),
+                        r.boxes.conf.cpu().numpy(),
+                    ):
+                        gx1, gy1, gx2, gy2 = float(bx[0] + tx0), float(bx[1] + ty0), float(bx[2] + tx0), float(bx[3] + ty0)
+                        if int(cl) in self.person_cls_ids and cf >= self.person_conf:
+                            p_boxes.append([gx1, gy1, gx2, gy2])
+                            p_scores.append(float(cf))
+                            p_roles.append(int(cl))
+                        elif int(cl) == self.ball_cls_id and cf >= self.ball_conf:
+                            b_boxes.append([gx1, gy1, gx2, gy2])
+                            b_scores.append(float(cf))
+
+            merged_xy, merged_cls, merged_cf = [], [], []
+            if p_boxes:
+                p_arr = np.asarray(p_boxes, dtype=np.float32)
+                p_sc = np.asarray(p_scores, dtype=np.float32)
+                for idx in _nms_ios_iou(p_arr, p_sc, iou_thr=0.52, ios_thr=0.72):
+                    merged_xy.append(p_arr[idx])
+                    merged_cls.append(p_roles[idx])
+                    merged_cf.append(float(p_sc[idx]))
+            if b_boxes:
+                b_arr = np.asarray(b_boxes, dtype=np.float32)
+                b_sc = np.asarray(b_scores, dtype=np.float32)
+                for idx in _nms_ios_iou(b_arr, b_sc, iou_thr=0.35, ios_thr=0.60):
+                    merged_xy.append(b_arr[idx])
+                    merged_cls.append(self.ball_cls_id)
+                    merged_cf.append(float(b_sc[idx]))
+
+            if not merged_xy:
+                return [], []
+            xyxy = np.asarray(merged_xy, dtype=np.float32)
+            cls_ids = np.asarray(merged_cls, dtype=int)
+            confs = np.asarray(merged_cf, dtype=np.float32)
 
         detections: list[RawDetection] = []
         ball_seeds: list[YoloBallSeed] = []
 
-        # Strict playable pitch margin (excludes touchline managers, warm-up subs, assistant refs, stewards!)
-        margin_x = 0.25
-        margin_y = 0.12
+        # Balanced playable pitch margin (keeps wingers on touchlines, throw-ins & corner kicks while excluding stands!)
+        margin_x = 1.0
+        margin_y = 0.85
 
         for box, cls_id, conf in zip(xyxy, cls_ids, confs):
             x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
@@ -472,16 +550,16 @@ class NeuralFootballDetector:
             xm, ym = float(pm[0] / pm[2]), float(pm[1] / pm[2])
             if not (-margin_x <= xm <= PITCH_LENGTH + margin_x and -margin_y <= ym <= PITCH_WIDTH + margin_y):
                 continue
-            # Reject technical-area coaches / 4th official parked along the near touchline center
-            if ym > PITCH_WIDTH - 0.65 and 32.0 <= xm <= 73.0:
+            # Reject technical-area coaches / 4th official strictly outside the near touchline
+            if ym > PITCH_WIDTH + 0.35 and 30.0 <= xm <= 75.0:
                 continue
 
-            # Perspective height sanity check (rejects distant crowd fragments or massive foreground cutaways)
+            # Perspective height sanity check (keeps sliding/crouching/occluded players while rejecting crowd noise!)
             t_v = float(np.clip((v_foot_w - v_min_p) / max(1.0, v_max_p - v_min_p), 0.0, 1.0))
             h_exp = h_top + t_v * (h_bot - h_top)
-            if bh_w < 0.38 * h_exp or bh_w > 2.6 * h_exp:
+            if bh_w < 0.24 * h_exp or bh_w > 2.8 * h_exp:
                 continue
-            if bw_w > 2.2 * bh_w:
+            if bw_w > 2.4 * bh_w:
                 continue
 
             # Extract crisp high-resolution 2-zone (Shirt + Shorts) CIELAB kit features from original full-res frame!
@@ -496,8 +574,8 @@ class NeuralFootballDetector:
 
             detections.append(
                 RawDetection(
-                    x_m=xm,
-                    y_m=ym,
+                    x_m=float(np.clip(xm, 0.2, PITCH_LENGTH - 0.2)),
+                    y_m=float(np.clip(ym, 0.2, PITCH_WIDTH - 0.2)),
                     u=float(u_w),
                     v_foot=float(v_foot_w),
                     w_px=float(bw_w),
@@ -508,15 +586,16 @@ class NeuralFootballDetector:
                     conf=float(conf),
                     shorts_lab=shorts_lab,
                     kit_feat=kit_feat,
+                    neural_role=self.role_by_cls.get(int(cls_id)),
                 )
             )
 
-        # Light pitch-space deduplication (if two overlapping boxes project within 0.35m, keep higher-conf box)
+        # Ultra-tight pitch-space deduplication (0.16m keeps 1v1 duels & corner crowds distinct!)
         if len(detections) > 1:
             detections.sort(key=lambda d: d.conf, reverse=True)
             kept: list[RawDetection] = []
             for d in detections:
-                if any(math.hypot(d.x_m - k.x_m, d.y_m - k.y_m) < 0.35 and abs(d.u - k.u) < 4.5 for k in kept):
+                if any(math.hypot(d.x_m - k.x_m, d.y_m - k.y_m) < 0.16 and abs(d.u - k.u) < 3.0 for k in kept):
                     continue
                 kept.append(d)
             detections = kept

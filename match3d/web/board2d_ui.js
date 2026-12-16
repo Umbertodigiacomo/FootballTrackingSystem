@@ -154,6 +154,7 @@ function buildPawnsAtTime(timeSec) {
       const x = okLerp ? p[0] + u * (q[0] - p[0]) : p[0];
       const y = okLerp ? p[1] + u * (q[1] - p[1]) : p[1];
       const ps = blendYaw(`${prefix}${num}`);
+      const isGhost = Boolean(p[4] === 1);
       out.push({
         id: `${teamKey}_${num}`,
         team: teamKey,
@@ -170,6 +171,7 @@ function buildPawnsAtTime(timeSec) {
         isGk: false,
         isBall: false,
         isRef: false,
+        isGhost,
         moved: false,
       });
     }
@@ -486,6 +488,26 @@ function renderBoard2D() {
     drawGuide(mx, 'rgba(251, 191, 36, 0.85)', `Centrocampo (${mx.toFixed(1)}m)`, -6);
   }
 
+  // 5b. Subtle Camera Viewport FOV Polygon (shows exact pitch region visible in camera vs off-screen ghost area!)
+  const fovPoly = b2d._lastFrameInfo?.fov;
+  if (fovPoly && fovPoly.length >= 3) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(toX(fovPoly[0][0]), toY(fovPoly[0][1]));
+    for (let k = 1; k < fovPoly.length; k++) {
+      ctx.lineTo(toX(fovPoly[k][0]), toY(fovPoly[k][1]));
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    ctx.fill();
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.34)';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
   // 6. Coach Drawings (Zones first so pawns remain crisp on top!)
   const allDrawings = b2d.draftDrawing ? [...b2d.drawings, b2d.draftDrawing] : b2d.drawings;
   for (const d of allDrawings) {
@@ -668,16 +690,21 @@ function renderBoard2D() {
       ctx.stroke();
     }
 
+    if (p.isGhost && !p.moved) {
+      ctx.globalAlpha = 0.48;
+    }
     ctx.shadowColor = 'rgba(0,0,0,0.42)';
-    ctx.shadowBlur = 4;
+    ctx.shadowBlur = p.isGhost ? 0 : 4;
     ctx.beginPath();
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fillStyle = p.hex;
     ctx.fill();
     ctx.shadowBlur = 0;
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = p.isGk ? '#fde047' : '#0f172a';
+    ctx.lineWidth = p.isGhost ? 1.8 : 1.6;
+    if (p.isGhost) ctx.setLineDash([3, 2]);
+    ctx.strokeStyle = p.isGhost ? '#e2e8f0' : (p.isGk ? '#fde047' : '#0f172a');
     ctx.stroke();
+    if (p.isGhost) ctx.setLineDash([]);
 
     // Jersey number inside pawn
     ctx.fillStyle = contrastText(p.hex);

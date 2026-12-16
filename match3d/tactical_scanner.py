@@ -46,6 +46,7 @@ from .tactical_engine import (
 # Hardware-calibrated latency & accuracy presets (100% local offline weights: yolo11n.pt & yolo11s.pt)
 FAST_WEIGHTS_PATH = Path(__file__).resolve().parent / "models" / "yolo11n.pt"
 HIGH_WEIGHTS_PATH = Path(__file__).resolve().parent / "models" / "yolo11s.pt"
+PROPITCH_RTDETR_PATH = Path(__file__).resolve().parent / "models" / "propitch_rtdetr.pt"
 PROPITCH_WEIGHTS_PATH = Path(__file__).resolve().parent / "models" / "propitch_det_yolo11.pt"
 
 QUALITY_PRESETS: list[dict[str, Any]] = [
@@ -109,7 +110,9 @@ def get_quality_config(quality: str | None) -> dict[str, Any]:
 
 
 def _resolve_weights_for_quality(qcfg: dict[str, Any]) -> Path | None:
-    # Auto-upgrade to Colab-trained ProPitch 4-class football detector when installed in match3d/models/!
+    # Auto-upgrade to overnight Zero-NMS RT-DETR (first) or ProPitch YOLO11 (second) when installed!
+    if qcfg["id"] != "fast" and PROPITCH_RTDETR_PATH.exists():
+        return PROPITCH_RTDETR_PATH
     if qcfg["id"] != "fast" and PROPITCH_WEIGHTS_PATH.exists():
         return PROPITCH_WEIGHTS_PATH
     cand = HIGH_WEIGHTS_PATH if qcfg["weights"] == "yolo11s.pt" else FAST_WEIGHTS_PATH
@@ -440,8 +443,11 @@ def analyze_match_for_tactical_db(
     segment_id = 0
     scene_cuts = 0
 
+    from .offscreen_imputation import compute_camera_viewport_polygon
+
     sampled_meta: list[tuple[int, float, int, tuple[float, float] | None]] = []  # (src_i, time_sec, seg_id, ball_xy)
     all_dets: list[list[Any]] = []
+    all_viewports: list[np.ndarray | None] = []
     valid_flags: list[bool] = []
 
     report(15.0, f"Scansione tattica broadcast-safe @ {eff_fps:.2f} fps ({expected_steps} frame)...")
@@ -477,10 +483,12 @@ def analyze_match_for_tactical_db(
                     segment_id += 1
                 h_tracker.prev_gray = None
                 all_dets.append([])
+                all_viewports.append(None)
                 sampled_meta.append((src_i, t_sec, segment_id, []))
                 valid_flags.append(False)
             elif H_curr is None or align_sc < 0.06 or not _is_wide_tactical_homography(H_curr, frame_work.shape):
                 all_dets.append([])
+                all_viewports.append(None)
                 sampled_meta.append((src_i, t_sec, segment_id, []))
                 valid_flags.append(False)
             else:
@@ -497,8 +505,9 @@ def analyze_match_for_tactical_db(
                     for b in sorted(b_seeds, key=lambda b: b.conf, reverse=True)[:6]
                 ]
                 all_dets.append(dets)
+                all_viewports.append(compute_camera_viewport_polygon(H_curr, frame_work.shape))
                 sampled_meta.append((src_i, t_sec, segment_id, b_cands))
-                valid_flags.append(len(dets) >= 10)
+                valid_flags.append(len(dets) >= 8)
 
             s_i += 1
             if s_i % 80 == 0:
@@ -559,8 +568,9 @@ def analyze_match_for_tactical_db(
     segs_arr = np.asarray(seg_list, dtype=np.int32)
     ht_sec_est = float(sampled_meta[halftime_frame][1]) if (halftime_frame is not None and halftime_frame < len(sampled_meta)) else None
 
-    l_slotted = track_team_coherent_2d(raw_left_pts, times_arr, segs_arr, max_slots=10)
-    r_slotted = track_team_coherent_2d(raw_right_pts, times_arr, segs_arr, max_slots=10)
+    kept_viewports = [all_viewports[i] for i in kept_indices]
+    l_slotted = track_team_coherent_2d(raw_left_pts, times_arr, segs_arr, max_slots=10, viewports=kept_viewports)
+    r_slotted = track_team_coherent_2d(raw_right_pts, times_arr, segs_arr, max_slots=10, viewports=kept_viewports)
     gkl_clean = track_single_entity_coherent_2d(raw_gkl_cands, times_arr, segs_arr, role="gk", halftime_sec=ht_sec_est, is_left_gk=True)
     gkr_clean = track_single_entity_coherent_2d(raw_gkr_cands, times_arr, segs_arr, role="gk", halftime_sec=ht_sec_est, is_left_gk=False)
     ref_clean = track_single_entity_coherent_2d(raw_ref_cands, times_arr, segs_arr, role="referee")
@@ -667,6 +677,8 @@ def analyze_match_for_tactical_db(
         # Convert canonical backline/midline back to ACTUAL video pitch x for exact visual line overlay!
         actual_back_x = round(PITCH_LENGTH - tf.backline_x, 1) if def_is_left_goal else round(tf.backline_x, 1)
         actual_mid_x = round(PITCH_LENGTH - tf.midline_x, 1) if def_is_left_goal else round(tf.midline_x, 1)
+        vp_k = kept_viewports[ki] if ki < len(kept_viewports) else None
+        fov_compact = [[round(float(vx), 1), round(float(vy), 1)] for vx, vy in vp_k] if vp_k is not None else None
         board_frames.append(
             {
                 "t": round(float(tf.time_sec), 2),
@@ -683,6 +695,7 @@ def analyze_match_for_tactical_db(
                 "gkr": gkr,
                 "ref": ref_p,
                 "b": b_pt,
+                "fov": fov_compact,
             }
         )
 
