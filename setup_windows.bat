@@ -70,11 +70,18 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM 5. Download 32-keypoint FIFA pitch calibration model once (134 MB -> then 100% offline forever!)
+if not exist "match3d\models\pitch_keypoints_yolo.pt" (
+    echo.
+    echo [5/5] Download modello 32-keypoint campo FIFA ^(una sola volta, 134 MB^)...
+    "%VENV_PY%" -c "import urllib.request, pathlib; p = pathlib.Path('match3d/models/pitch_keypoints_yolo.pt'); p.parent.mkdir(parents=True, exist_ok=True); urllib.request.urlretrieve('https://huggingface.co/martinjolif/yolo-football-pitch-detection/resolve/main/yolo-football-pitch-detection.pt', p); print('OK:', p, round(p.stat().st_size/1e6, 1), 'MB')"
+)
+
 echo.
 echo ============================================================================
-echo  Verifica Hardware & Modelli Offline
+echo  Verifica Hardware ^& Modelli Offline
 echo ============================================================================
-"%VENV_PY%" -c "import torch, cv2, ultralytics, pathlib; print('PyTorch:', torch.__version__, '| CUDA:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'); print('YOLO11n:', pathlib.Path('match3d/models/yolo11n.pt').exists(), '| YOLO11s:', pathlib.Path('match3d/models/yolo11s.pt').exists(), '| Ball Pro (City-Tot):', pathlib.Path('match3d/models/ball_yolo11_martinjolif.pt').exists())"
+"%VENV_PY%" -c "import torch, cv2, ultralytics, pathlib; print('PyTorch:', torch.__version__, '| CUDA:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'); print('YOLO11n:', pathlib.Path('match3d/models/yolo11n.pt').exists(), '| YOLO11s:', pathlib.Path('match3d/models/yolo11s.pt').exists(), '| Ball Pro:', pathlib.Path('match3d/models/ball_yolo11_martinjolif.pt').exists(), '| Pitch 32-Kpts:', pathlib.Path('match3d/models/pitch_keypoints_yolo.pt').exists())"
 
 echo.
 echo Setup completato! Ora puoi:

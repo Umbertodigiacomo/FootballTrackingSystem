@@ -162,31 +162,43 @@ def render_pitch_line_mask_in_frame(
     h, w = frame_shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
 
-    def proj(pts_xy: np.ndarray) -> np.ndarray:
+    def proj(pts_xy: np.ndarray) -> np.ndarray | None:
         pts_h = np.hstack([pts_xy, np.ones((len(pts_xy), 1), dtype=np.float64)])
         p = (H_pitch_to_img @ pts_h.T).T
-        p = p[:, :2] / np.clip(p[:, 2:3], 1e-6, None)
-        return p
+        ok = p[:, 2] > 1e-3
+        if int(ok.sum()) < 2:
+            return None
+        p_ok = p[ok]
+        xy = p_ok[:, :2] / p_ok[:, 2:3]
+        if not np.isfinite(xy).all():
+            return None
+        return np.clip(xy, [-4 * w, -4 * h], [5 * w, 5 * h])
 
     for (x1, y1), (x2, y2) in get_pitch_line_segments():
         seg = np.array([[x1, y1], [x2, y2]], dtype=np.float64)
-        # Subdivide slightly for safety
         t = np.linspace(0, 1, 12)[:, None]
         pts = seg[0] * (1 - t) + seg[1] * t
-        ip = np.round(proj(pts)).astype(np.int32)
-        cv2.polylines(mask, [ip], False, 255, line_thickness, cv2.LINE_AA)
+        pr = proj(pts)
+        if pr is not None:
+            cv2.polylines(mask, [np.round(pr).astype(np.int32)], False, 255, line_thickness, cv2.LINE_AA)
 
     cx, cy = PITCH_LENGTH / 2.0, PITCH_WIDTH / 2.0
     angs = np.linspace(0, 2 * math.pi, 65)
     c_pts = np.column_stack([cx + CENTER_CIRCLE_RADIUS * np.cos(angs), cy + CENTER_CIRCLE_RADIUS * np.sin(angs)])
-    cv2.polylines(mask, [np.round(proj(c_pts)).astype(np.int32)], True, 255, line_thickness, cv2.LINE_AA)
+    pr_c = proj(c_pts)
+    if pr_c is not None:
+        cv2.polylines(mask, [np.round(pr_c).astype(np.int32)], True, 255, line_thickness, cv2.LINE_AA)
 
     max_ang = math.acos((PENALTY_AREA_LENGTH - PENALTY_SPOT_DIST) / CENTER_CIRCLE_RADIUS)
     a_angs = np.linspace(-max_ang, max_ang, 25)
     la_pts = np.column_stack([PENALTY_SPOT_DIST + CENTER_CIRCLE_RADIUS * np.cos(a_angs), cy + CENTER_CIRCLE_RADIUS * np.sin(a_angs)])
     ra_pts = np.column_stack([PITCH_LENGTH - PENALTY_SPOT_DIST - CENTER_CIRCLE_RADIUS * np.cos(a_angs), cy + CENTER_CIRCLE_RADIUS * np.sin(a_angs)])
-    cv2.polylines(mask, [np.round(proj(la_pts)).astype(np.int32)], False, 255, line_thickness, cv2.LINE_AA)
-    cv2.polylines(mask, [np.round(proj(ra_pts)).astype(np.int32)], False, 255, line_thickness, cv2.LINE_AA)
+    pr_la = proj(la_pts)
+    if pr_la is not None:
+        cv2.polylines(mask, [np.round(pr_la).astype(np.int32)], False, 255, line_thickness, cv2.LINE_AA)
+    pr_ra = proj(ra_pts)
+    if pr_ra is not None:
+        cv2.polylines(mask, [np.round(pr_ra).astype(np.int32)], False, 255, line_thickness, cv2.LINE_AA)
 
     return mask
 

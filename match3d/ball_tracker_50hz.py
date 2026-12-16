@@ -1415,6 +1415,7 @@ def track_ball_50hz_clip(
         ref_pitch = build_reference_pitch_model(vpath, start_sec=float(start_sec or 0.0), clip_duration_sec=float(duration_sec or 0.0))
     hom_tracker = PitchHomographyTracker(ref_pitch, ecc_every=10)
     hom_tracker.sift_every = 180
+    hom_tracker.neural_every = 3  # Lock 32-keypoint FIFA homography every ~0.6s during 5 Hz ball sweep!
 
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
     ok0, fr0 = cap.read()

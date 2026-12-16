@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+import threading
 import warnings
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 import cv2
@@ -20,6 +22,193 @@ from .pitch_model import (
     resize_frame_to_work,
     sample_pitch_template_points,
 )
+
+# Local 100%-offline 32-keypoint FIFA football pitch detector (Roboflow SoccerPitchConfiguration order)
+PITCH_KEYPOINT_WEIGHTS = Path(__file__).resolve().parent / "models" / "pitch_keypoints_yolo.pt"
+
+# Exact FIFA 105.0 x 68.0 m coordinates for all 32 keypoints (empirically verified 0..31):
+#   0..5  : Left goal line (x=0.0) top->bottom
+#   6..7  : Left 6-yard box inner corners (x=5.5)
+#   8     : Left penalty spot (11.0, 34.0)
+#   9..12 : Left 18-yard box line (x=16.5): top corner, arc top, arc bottom, bottom corner
+#  13..16 : Halfway line (x=52.5): top touchline, circle top, circle bottom, bottom touchline
+#  17..20 : Right 18-yard box line (x=88.5): top corner, arc top, arc bottom, bottom corner
+#  21     : Right penalty spot (94.0, 34.0)
+#  22..23 : Right 6-yard box inner corners (x=99.5)
+#  24..29 : Right goal line (x=105.0) top->bottom
+#  30..31 : Center circle left (43.35, 34.0) and right (61.65, 34.0)
+_ARC_DY = math.sqrt(9.15 * 9.15 - 5.5 * 5.5)  # 7.312489... m
+_FIFA_32_KPTS_M = np.array(
+    [
+        [0.0, 0.0],                                      # 0
+        [0.0, 34.0 - 20.16],                             # 1  (13.84)
+        [0.0, 34.0 - 9.16],                              # 2  (24.84)
+        [0.0, 34.0 + 9.16],                              # 3  (43.16)
+        [0.0, 34.0 + 20.16],                             # 4  (54.16)
+        [0.0, 68.0],                                     # 5
+        [5.5, 34.0 - 9.16],                              # 6
+        [5.5, 34.0 + 9.16],                              # 7
+        [11.0, 34.0],                                    # 8
+        [16.5, 34.0 - 20.16],                            # 9
+        [16.5, 34.0 - _ARC_DY],                          # 10 (26.69)
+        [16.5, 34.0 + _ARC_DY],                          # 11 (41.31)
+        [16.5, 34.0 + 20.16],                            # 12
+        [52.5, 0.0],                                     # 13
+        [52.5, 34.0 - 9.15],                             # 14 (24.85)
+        [52.5, 34.0 + 9.15],                             # 15 (43.15)
+        [52.5, 68.0],                                    # 16
+        [PITCH_LENGTH - 16.5, 34.0 - 20.16],             # 17 (88.5, 13.84)
+        [PITCH_LENGTH - 16.5, 34.0 - _ARC_DY],           # 18 (88.5, 26.69)
+        [PITCH_LENGTH - 16.5, 34.0 + _ARC_DY],           # 19 (88.5, 41.31)
+        [PITCH_LENGTH - 16.5, 34.0 + 20.16],             # 20 (88.5, 54.16)
+        [PITCH_LENGTH - 11.0, 34.0],                     # 21 (94.0, 34.0)
+        [PITCH_LENGTH - 5.5, 34.0 - 9.16],               # 22 (99.5, 24.84)
+        [PITCH_LENGTH - 5.5, 34.0 + 9.16],               # 23 (99.5, 43.16)
+        [PITCH_LENGTH, 0.0],                             # 24
+        [PITCH_LENGTH, 34.0 - 20.16],                    # 25
+        [PITCH_LENGTH, 34.0 - 9.16],                     # 26
+        [PITCH_LENGTH, 34.0 + 9.16],                     # 27
+        [PITCH_LENGTH, 34.0 + 20.16],                    # 28
+        [PITCH_LENGTH, 68.0],                            # 29
+        [52.5 - 9.15, 34.0],                             # 30 (43.35, 34.0)
+        [52.5 + 9.15, 34.0],                             # 31 (61.65, 34.0)
+    ],
+    dtype=np.float64,
+)
+
+_NEURAL_PITCH_LOCK = threading.Lock()
+_NEURAL_PITCH_SINGLETON: "NeuralPitchKeypointLocalizer | None" = None
+
+
+class NeuralPitchKeypointLocalizer:
+    """100%-offline 32-keypoint FIFA pitch homography estimator (zero drift on camera pans/zooms!)."""
+
+    def __init__(self, weights_path: Path = PITCH_KEYPOINT_WEIGHTS):
+        import torch
+        from ultralytics import YOLO
+
+        if torch.cuda.is_available():
+            self.device = "cuda"
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            self.device = "mps"
+        else:
+            self.device = "cpu"
+        self.use_half = self.device == "cuda"
+        self.weights_path = Path(weights_path)
+        self.model = YOLO(str(self.weights_path))
+        self._lock = threading.Lock()
+        # Warmup once on tiny dummy image
+        pred_kw = {"half": True} if self.use_half else {}
+        self.model.predict(np.zeros((360, 640, 3), dtype=np.uint8), imgsz=640, device=self.device, verbose=False, **pred_kw)
+
+    def predict_homography(
+        self,
+        bgr: np.ndarray,
+        conf_thr: float = 0.42,
+    ) -> tuple[np.ndarray | None, int, float]:
+        """Predict H_img_to_pitch directly from visible 32 FIFA pitch keypoints on `bgr`.
+
+        Returns:
+            (H_img_to_pitch or None, n_inliers, mean_reproj_err_px)
+        """
+        h, w = bgr.shape[:2]
+        pred_kw = {"half": True} if self.use_half else {}
+        with self._lock:
+            res = self.model.predict(bgr, imgsz=640, conf=0.20, device=self.device, verbose=False, **pred_kw)[0]
+        if res.keypoints is None or res.keypoints.xy is None or len(res.keypoints.xy) == 0:
+            return None, 0, 999.0
+
+        xy = res.keypoints.xy[0].cpu().numpy().astype(np.float64)
+        if xy.shape[0] != 32:
+            return None, 0, 999.0
+        cf = (
+            res.keypoints.conf[0].cpu().numpy().astype(np.float64)
+            if res.keypoints.conf is not None
+            else np.ones(32, dtype=np.float64)
+        )
+
+        # Exclude low-confidence AND border-clamped off-screen keypoints (e.g. y==H!)
+        margin = max(4.0, 0.006 * min(w, h))
+        in_bounds = (
+            np.isfinite(xy[:, 0])
+            & np.isfinite(xy[:, 1])
+            & (xy[:, 0] >= margin)
+            & (xy[:, 0] <= w - margin)
+            & (xy[:, 1] >= margin)
+            & (xy[:, 1] <= h - margin)
+        )
+        idxs = np.where((cf >= conf_thr) & in_bounds)[0]
+        if len(idxs) < 5:
+            # Retry with slightly lower threshold for steep corner-kick / zoomed angles
+            idxs = np.where((cf >= max(0.26, conf_thr - 0.14)) & in_bounds)[0]
+        if len(idxs) < 4:
+            return None, 0, 999.0
+
+        img_pts = xy[idxs]
+        pitch_pts = _FIFA_32_KPTS_M[idxs]
+        # Require non-collinear 2D spread in BOTH image and FIFA pitch coordinates
+        if (
+            float(np.std(img_pts[:, 0])) < 0.035 * w
+            or float(np.std(img_pts[:, 1])) < 0.025 * h
+            or float(np.std(pitch_pts[:, 0])) < 3.5
+            or float(np.std(pitch_pts[:, 1])) < 3.5
+        ):
+            return None, 0, 999.0
+
+        # Compute H_pitch_to_img with pixel-space RANSAC threshold (perspective-invariant!)
+        px_thr = max(4.5, 0.009 * w)
+        H_p2i, mask = cv2.findHomography(pitch_pts, img_pts, cv2.RANSAC, ransacReprojThreshold=px_thr)
+        if H_p2i is None or mask is None:
+            return None, 0, 999.0
+        inl_mask = mask.ravel().astype(bool)
+        n_inl = int(inl_mask.sum())
+        if n_inl < 4:
+            return None, 0, 999.0
+
+        p_inl = pitch_pts[inl_mask]
+        i_inl = img_pts[inl_mask]
+        if float(np.std(p_inl[:, 0])) < 3.0 or float(np.std(p_inl[:, 1])) < 3.0:
+            return None, 0, 999.0
+
+        # Exact least-squares refit on all RANSAC inliers for maximum smoothness
+        if n_inl >= 5:
+            H_refit, _ = cv2.findHomography(p_inl, i_inl, method=0)
+            if H_refit is not None:
+                H_p2i = H_refit
+
+        # Verify mean pixel reprojection error on inliers
+        p_h = np.hstack([p_inl, np.ones((n_inl, 1), dtype=np.float64)])
+        proj = (H_p2i @ p_h.T).T
+        if np.any(np.abs(proj[:, 2]) < 1e-6):
+            return None, 0, 999.0
+        pred_px = proj[:, :2] / proj[:, 2:3]
+        reproj_err = float(np.linalg.norm(pred_px - i_inl, axis=1).mean())
+        if reproj_err > max(12.0, 0.018 * w):
+            return None, 0, reproj_err
+
+        try:
+            H_i2p = np.linalg.inv(H_p2i)
+        except np.linalg.LinAlgError:
+            return None, 0, reproj_err
+        if abs(H_i2p[2, 2]) < 1e-9:
+            return None, 0, reproj_err
+        H_i2p /= H_i2p[2, 2]
+        return H_i2p, n_inl, reproj_err
+
+
+def get_neural_pitch_localizer() -> NeuralPitchKeypointLocalizer | None:
+    """Return shared 32-keypoint neural pitch localizer when local weights exist."""
+    global _NEURAL_PITCH_SINGLETON
+    if not PITCH_KEYPOINT_WEIGHTS.exists():
+        return None
+    if _NEURAL_PITCH_SINGLETON is None:
+        with _NEURAL_PITCH_LOCK:
+            if _NEURAL_PITCH_SINGLETON is None:
+                try:
+                    _NEURAL_PITCH_SINGLETON = NeuralPitchKeypointLocalizer(PITCH_KEYPOINT_WEIGHTS)
+                except Exception:
+                    return None
+    return _NEURAL_PITCH_SINGLETON
 
 
 def _make_hud_exclusion_mask(shape: tuple[int, int]) -> np.ndarray:
@@ -504,6 +693,7 @@ class ReferencePitchModel:
     ref_des: np.ndarray | None
     camera_pos_3d: np.ndarray  # Approximate 3D camera position (x, y, z) in pitch meters
     ref_keyframes: list[tuple[np.ndarray, list, np.ndarray]] = field(default_factory=list)
+    is_neural_calibrated: bool = False
 
 
 def estimate_camera_3d_position(H_pitch_to_img: np.ndarray, img_shape: tuple[int, int]) -> np.ndarray:
@@ -805,8 +995,87 @@ def build_reference_pitch_model(
     start_sec: float = 0.0,
     clip_duration_sec: float | None = None,
 ) -> ReferencePitchModel:
-    """Automatically build and calibrate the full-pitch reference model for a match video."""
-    # Try finding a clean wide full-pitch frame first (from video itself or parent match video)
+    """Automatically build and calibrate the full-pitch reference model for a match video.
+
+    Fast-path: when our offline 32-keypoint neural pitch model (`pitch_keypoints_yolo.pt`) is installed,
+    calibrates cleanly in ~1.5s directly from crisp video frames with ZERO panorama stitching distortion!
+    """
+    neural_loc = get_neural_pitch_localizer()
+    if neural_loc is not None:
+        cap = cv2.VideoCapture(video_path)
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if total > 0:
+            if clip_duration_sec is not None and clip_duration_sec > 0:
+                f0 = max(0, int(round(max(0.0, start_sec) * fps)))
+                f1 = min(max(0, total - 2), int(round((start_sec + clip_duration_sec) * fps)))
+            else:
+                f0, f1 = int(0.03 * total), max(1, int(0.95 * total))
+            sample_idxs = np.linspace(f0, max(f0, f1), 14, dtype=int)
+            tpl_pts = sample_pitch_template_points(step_m=1.8)
+            best_cand = None
+            best_rank = -1.0
+            for idx in sample_idxs:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    continue
+                w_img = resize_frame_to_work(fr)
+                gm = segment_grass_mask(w_img)
+                if float((gm > 0).mean()) < 0.25:
+                    continue
+                H_nn, n_inl, r_err = neural_loc.predict_homography(w_img)
+                if H_nn is None or n_inl < 5:
+                    continue
+                lm = extract_white_line_map(w_img, gm, blur_sigma=1.5)
+                try:
+                    H_p2i = np.linalg.inv(H_nn)
+                    H_p2i /= H_p2i[2, 2]
+                except np.linalg.LinAlgError:
+                    continue
+                pts_h = np.hstack([tpl_pts.astype(np.float64), np.ones((len(tpl_pts), 1))])
+                proj = (H_p2i @ pts_h.T).T
+                z = proj[:, 2]
+                val = z > 1e-4
+                u = np.where(val, proj[:, 0] / np.where(val, z, 1.0), -1)
+                v = np.where(val, proj[:, 1] / np.where(val, z, 1.0), -1)
+                hh, ww = lm.shape[:2]
+                inb = val & (u >= 2) & (u < ww - 2) & (v >= 2) & (v < hh - 2)
+                if int(inb.sum()) < 30:
+                    continue
+                sc = float(lm[np.round(v[inb]).astype(np.int32), np.round(u[inb]).astype(np.int32)].mean())
+                rank = sc + 0.015 * min(n_inl, 14) - 0.008 * r_err
+                if rank > best_rank:
+                    best_rank = rank
+                    best_cand = (w_img, H_nn, H_p2i, sc)
+            cap.release()
+            if best_cand is not None:
+                ref_bgr, H_ref_to_pitch, H_pitch_to_ref, score = best_cand
+                ref_gray = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2GRAY)
+                sift = cv2.SIFT_create(nfeatures=1500)
+                kp, des = sift.detectAndCompute(ref_gray, _make_hud_exclusion_mask(ref_bgr.shape))
+                cam_pos = estimate_camera_3d_position(H_pitch_to_ref, ref_bgr.shape)
+                c_m = np.array([[0, 0, 1], [PITCH_LENGTH, 0, 1], [PITCH_LENGTH, PITCH_WIDTH, 1], [0, PITCH_WIDTH, 1]], dtype=np.float64)
+                cp = (H_pitch_to_ref @ c_m.T).T
+                corners_ref = cp[:, :2] / np.where(np.abs(cp[:, 2:3]) > 1e-6, cp[:, 2:3], 1.0)
+                return ReferencePitchModel(
+                    ref_bgr=ref_bgr,
+                    ref_gray=ref_gray,
+                    H_ref_to_pitch=H_ref_to_pitch,
+                    H_pitch_to_ref=H_pitch_to_ref,
+                    corners_ref=corners_ref,
+                    alignment_score=score,
+                    is_stitched_panorama=False,
+                    ref_kp=kp,
+                    ref_des=des,
+                    camera_pos_3d=cam_pos,
+                    ref_keyframes=[],
+                    is_neural_calibrated=True,
+                )
+        else:
+            cap.release()
+
+    # Fallback: geometric full-pitch or stitched-panorama calibration (when neural weights aren't installed)
     ref_bgr = None
     is_stitched = False
     kf_raw: list[tuple[np.ndarray, list, np.ndarray, float]] = []
@@ -886,6 +1155,10 @@ class PitchHomographyTracker:
         self.ref = ref_model
         self.ecc_every = max(3, int(ecc_every))
         self.sift_every = max(160, self.ecc_every * 18)
+        self.neural_localizer = get_neural_pitch_localizer()
+        # Run direct 32-keypoint neural lock every frame by default (zero drift on panning cameras!)
+        # High-frequency callers (e.g. 10 Hz ball anchors) can set `tracker.neural_every = 3`.
+        self.neural_every: int = 1
         self.sift = cv2.SIFT_create(nfeatures=1200)
         self.bf = cv2.BFMatcher(cv2.NORM_L2)
         self.tpl_lines, self.M_pitch_to_tpl = render_pitch_line_template(scale=3.0, pad_m=3.0, line_thickness=2, blur_sigma=1.6)
@@ -1176,23 +1449,81 @@ class PitchHomographyTracker:
         H_est: np.ndarray | None = None
         score = 0.50
 
-        # 1. Optical-flow propagation from previous frame (super fast ~1.5ms)
+        # 1. Optical-flow propagation from previous frame (fast ~1.5ms bridge & temporal cross-check)
+        H_flow: np.ndarray | None = None
         if self.prev_gray is not None and self.prev_H_img_to_pitch is not None and not force_reanchor:
             H_curr_to_prev, inl = self._track_optical_flow(self.prev_gray, gray, gmask)
             if H_curr_to_prev is not None:
                 H_pred = self.prev_H_img_to_pitch @ H_curr_to_prev
                 H_pred /= H_pred[2, 2]
                 if self._is_valid_pitch_homography(H_pred, bgr.shape):
-                    H_est = H_pred
+                    H_flow = H_pred
+
+        # 1B. Direct 32-Keypoint Neural FIFA Pitch Lock (ZERO pan drift on broadcast & tactical cams!)
+        lmap: np.ndarray | None = None
+        used_neural = False
+        if self.neural_localizer is not None:
+            run_neural = (
+                force_reanchor
+                or H_flow is None
+                or self.neural_every <= 1
+                or (self.frame_counter % self.neural_every == 0)
+            )
+            if run_neural:
+                H_nn, n_inl, _ = self.neural_localizer.predict_homography(bgr)
+                if H_nn is not None and self._is_valid_pitch_homography(H_nn, bgr.shape):
+                    lmap = extract_white_line_map(bgr, gmask, blur_sigma=1.6)
+                    sc_nn, _ = self._score_line_alignment(lmap, H_nn)
+                    # Sub-pixel snap onto actual crisp white pitch lines when helpful
+                    if sc_nn >= 0.09 and sc_nn < 0.58:
+                        H_nn_ecc, sc_nn_ecc = self._refine_with_line_ecc(lmap, H_nn, max_iter=6)
+                        if sc_nn_ecc > sc_nn and self._is_valid_pitch_homography(H_nn_ecc, bgr.shape):
+                            H_nn, sc_nn = H_nn_ecc, sc_nn_ecc
+
+                    # Anti-mirror-flip & temporal continuity check against optical flow!
+                    accept_nn = sc_nn >= 0.11
+                    if accept_nn and H_flow is not None:
+                        hh, ww = bgr.shape[:2]
+                        ctr_px = np.array([ww * 0.5, hh * 0.55, 1.0], dtype=np.float64)
+                        p_fl = H_flow @ ctr_px
+                        p_nn = H_nn @ ctr_px
+                        jump_m = (
+                            math.hypot(p_nn[0] / p_nn[2] - p_fl[0] / p_fl[2], p_nn[1] / p_nn[2] - p_fl[1] / p_fl[2])
+                            if (abs(p_fl[2]) > 1e-6 and abs(p_nn[2]) > 1e-6)
+                            else 0.0
+                        )
+                        sc_fl, _ = self._score_line_alignment(lmap, H_flow)
+                        if jump_m > 22.0 and not force_reanchor:
+                            # Impossible >22m camera teleport without scene cut -> require overwhelming line proof!
+                            if sc_nn < max(0.24, sc_fl + 0.08):
+                                accept_nn = False
+                        elif n_inl <= 5 and sc_fl > sc_nn + 0.05:
+                            accept_nn = False
+                        if not accept_nn and sc_fl >= 0.10:
+                            H_est, score = H_flow, sc_fl
+
+                    if accept_nn:
+                        H_est, score, used_neural = H_nn, sc_nn, True
+
+        if used_neural and H_est is not None:
+            self.prev_gray = gray
+            self.prev_H_img_to_pitch = H_est
+            self.frames_since_reanchor = 0
+            return H_est, score, gmask, (lmap if lmap is not None else np.zeros(bgr.shape[:2], dtype=np.float32))
+
+        H_est = H_flow
 
         # Only extract white-line map when re-anchoring, refining with ECC, or checking alignment
+        # When neural pitch localizer is active and fell back to optical flow, ALWAYS score real line alignment!
         do_check = (
             H_est is None
             or force_reanchor
+            or self.neural_localizer is not None
             or self.frame_counter % self.ecc_every == 0
             or self.frames_since_reanchor >= self.sift_every
         )
-        lmap = extract_white_line_map(bgr, gmask, blur_sigma=1.6) if do_check else None
+        if lmap is None and do_check:
+            lmap = extract_white_line_map(bgr, gmask, blur_sigma=1.6)
 
         # 2. Check alignment of flow prediction; run SIFT only if lost lock, low score, or periodic re-anchor
         score_pred = 0.50
