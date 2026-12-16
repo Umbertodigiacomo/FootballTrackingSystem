@@ -58,6 +58,20 @@ PROBALL_3FRAME_MODEL = Path(__file__).parent / "models" / "proball_3frame_yolo11
 DEFAULT_BALL_MODEL = UNIVERSAL_BALL_MODEL if UNIVERSAL_BALL_MODEL.exists() else STARTER_BALL_MODEL
 GRAVITY_MPS2 = 9.81
 
+# Universal static white pitch spots (meters) that mimic a stationary white ball on camera pan:
+# Left penalty spot (11m, 34m), Right penalty spot (94m, 34m), Center kick-off spot (52.5m, 34m).
+_FIXED_PITCH_SPOTS: tuple[tuple[float, float], ...] = (
+    (11.0, 0.5 * PITCH_WIDTH),
+    (PITCH_LENGTH - 11.0, 0.5 * PITCH_WIDTH),
+    (0.5 * PITCH_LENGTH, 0.5 * PITCH_WIDTH),
+)
+
+
+def _near_fixed_pitch_spot(x_m: float, y_m: float, radius_m: float = 1.20) -> bool:
+    if math.isnan(x_m) or math.isnan(y_m):
+        return False
+    return any(math.hypot(x_m - sx, y_m - sy) <= radius_m for sx, sy in _FIXED_PITCH_SPOTS)
+
 
 def _make_3frame_stack_local(fr_prev: np.ndarray, fr_curr: np.ndarray, fr_next: np.ndarray) -> np.ndarray:
     """Camera-stabilized [Gray(t-1), Gray(t), Gray(t+1)] motion-comet stack (bit-exact with Colab ProBall-3Frame training!)."""
@@ -775,6 +789,10 @@ def _build_and_solve_tracklet_graph(
             # Hard ban permanent cone exclusion zones (tight 1.8m radius + static motion check so real
             # moving balls dribbling 2m inside the far touchline are NEVER swallowed by a touchline cone!)
             if _in_cone_zone(c["x_m"], c["y_m"], cone_centers, radius_m=1.85) and c["motion"] < 11.0:
+                continue
+            # Hard ban static false positives on the 3 fixed white pitch spots (penalty spots + center spot)
+            # during camera pan, while keeping genuine moving balls or high-conf penalty/kick-off balls!
+            if _near_fixed_pitch_spot(c["x_m"], c["y_m"], radius_m=1.20) and c["motion"] < 12.0 and c["conf"] < 0.78:
                 continue
             # Hard ban static out-of-bounds spare balls / goal-net joints outside pitch lines!
             # NOTE: On the far side, a ball 1.5m in the air near y=3m projects to y_m ~ -1m due to
@@ -1682,6 +1700,8 @@ def track_ball_50hz_clip(
                 if (outside_near_or_end or outside_far_deep) and cf < 0.62:
                     continue
                 if (ym > PITCH_WIDTH - 4.2 or ym < 2.2) and app.get("body_below", 0.0) >= 0.48 and cf < 0.55:
+                    continue
+                if _near_fixed_pitch_spot(xm, ym, radius_m=1.20) and cf < 0.72 and d_px > 18.0 * scale_x:
                     continue
             # Pillar 2b: In open-gap FWD/BWD propagation, refuse jumping onto a cleat-alarm player!
             if strict_cleat_guard and not math.isnan(xm) and pls:
