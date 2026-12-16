@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -789,7 +790,8 @@ def _stitch_pitch_panorama(
         sub = arr[:, y0:y1].astype(np.float32)
         v = valid_px[:, y0:y1]
         sub[~v] = np.nan
-        with np.errstate(all="ignore"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
             med = np.nanmedian(sub, axis=0)
         med = np.nan_to_num(med, nan=0.0)
         pano[y0:y1] = np.clip(med, 0, 255).astype(np.uint8)

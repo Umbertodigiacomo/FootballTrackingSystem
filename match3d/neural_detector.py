@@ -136,6 +136,9 @@ def estimate_frame_grass_lab(
     )
     poly_img = (H_pitch_to_img @ np.hstack([poly_m, np.ones((4, 1))]).T).T
     poly_img = poly_img[:, :2] / np.clip(poly_img[:, 2:3], 1e-6, None)
+    if not np.isfinite(poly_img).all():
+        return (112.0, 112.0, 152.0)
+    poly_img = np.clip(poly_img, [-2 * w, -2 * h], [3 * w, 3 * h])
     mask = np.zeros((h, w), dtype=np.uint8)
     cv2.fillConvexPoly(mask, np.round(poly_img).astype(np.int32), 255)
     sub_m = mask[::4, ::4] > 0

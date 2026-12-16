@@ -808,6 +808,7 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
                     "(verifica che il secondo di inizio corrisponda a gioco vivo e non a pre-partita/intervallo)."
                 )
 
+            cached_ref_pitch = an.pop("_ref_pitch", None)
             match_id = TACTICAL_DB.save_match_analysis(an, is_opponent_scout=False)
             bp = TACTICAL_DB.boards_dir / f"{match_id}.json.gz"
             ball_metrics = None
@@ -823,7 +824,7 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
                     if (req.duration_sec and float(req.duration_sec) > 0)
                     else max(1.0, float(an.get("duration_sec", 60.0)) - float(req.start_sec or 0.0))
                 )
-                set_prog(p1_weight + 1.0, f"[2/2 Pallone {ball_hz}Hz Pro — Modello City-Tottenham] Avvio tracking...")
+                set_prog(p1_weight + 1.0, f"[2/2 Pallone {ball_hz}Hz Pro — ProBall 3-Frame + Viterbi] Avvio tracking...")
                 b_res = track_ball_50hz_clip(
                     video_path=str(vpath),
                     start_sec=float(req.start_sec or 0.0),
@@ -831,6 +832,8 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
                     board_path=bp,
                     lockon_stride=_stride,
                     progress_cb=lambda p, m: set_prog(p1_weight + (p / 100.0) * 48.0, f"[2/2 Pallone {ball_hz}Hz] {m}"),
+                    stop_event=stop_ev,
+                    ref_pitch=cached_ref_pitch,
                 )
                 if stop_ev.is_set():
                     raise InterruptedError("Estrazione fermata dall'utente.")

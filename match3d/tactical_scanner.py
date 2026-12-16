@@ -412,7 +412,8 @@ def analyze_match_for_tactical_db(
 
     if detector is None:
         tile_tag = f" {tile_grid[0]}×{tile_grid[1]} Patch SAHI" if tile_grid else ""
-        report(12.0, f"Caricamento detector locale {qcfg['weights']} ({qcfg['id'].upper()}{tile_tag} @ {imgsz}px)...")
+        w_lbl = weights_use.name if weights_use is not None else qcfg["weights"]
+        report(12.0, f"Caricamento detector locale {w_lbl} ({qcfg['id'].upper()}{tile_tag} @ {imgsz}px)...")
         detector = NeuralFootballDetector(
             weights_path=weights_use,
             imgsz=imgsz,
@@ -730,6 +731,7 @@ def analyze_match_for_tactical_db(
         "structure_profiles": profiles,
         "attack_episodes": episodes,
         "board_2d": board_2d,
+        "_ref_pitch": ref_model,
     }
 
 

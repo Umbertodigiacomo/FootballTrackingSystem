@@ -1385,6 +1385,8 @@ def track_ball_50hz_clip(
     lockon_stride: int = 1,
     lockon_crop_px: int = 384,
     progress_cb: Optional[Callable[[float, str], None]] = None,
+    stop_event: Any = None,
+    ref_pitch: Any = None,
 ) -> dict[str, Any]:
     """Run the 4-Pillar Zero-False-Lock 50 Hz Dedicated-Model Ball Engine."""
     t_wall0 = time.monotonic()
@@ -1409,7 +1411,8 @@ def track_ball_50hz_clip(
     detector = DedicatedBallDetector(weights_path=weights_path, device=device)
     player_interp = BoardPlayerInterpolator(board_path) if (board_path and Path(board_path).exists()) else None
 
-    ref_pitch = build_reference_pitch_model(vpath, start_sec=float(start_sec or 0.0), clip_duration_sec=float(duration_sec or 0.0))
+    if ref_pitch is None:
+        ref_pitch = build_reference_pitch_model(vpath, start_sec=float(start_sec or 0.0), clip_duration_sec=float(duration_sec or 0.0))
     hom_tracker = PitchHomographyTracker(ref_pitch, ecc_every=10)
     hom_tracker.sift_every = 180
 
@@ -1444,39 +1447,48 @@ def track_ball_50hz_clip(
 
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
     anc_ptr = 0
-    step_3f = max(1, int(round(fps / 25.0)))
+    step_3f = max(1, int(round(src_fps / 25.0)))
     use_3f = detector.model_3f is not None
-    buf_prev_3f: Optional[np.ndarray] = None
-    buf_curr_3f: Optional[np.ndarray] = None
     loop_end = (N + step_3f) if use_3f else N
+    ring_3f: dict[int, np.ndarray] = {}
+    needed_3f: set[int] = set()
+    if use_3f:
+        for t_idx in anchor_indices:
+            needed_3f.add(max(0, t_idx - step_3f))
+            needed_3f.add(t_idx)
+            needed_3f.add(min(loop_end - 1, t_idx + step_3f))
+
     for rel_i in range(loop_end):
-        if not cap.grab():
-            if use_3f and anc_ptr < n_anc and buf_curr_3f is not None:
-                # Flush final anchor cleanly if video ended before +step_3f
-                pass
-            else:
+        if stop_event is not None and stop_event.is_set():
+            cap.release()
+            raise InterruptedError("Estrazione fermata dall'utente.")
+        if anc_ptr >= n_anc:
+            break
+        grabbed = cap.grab()
+        if not grabbed:
+            if not (use_3f and anchor_indices[anc_ptr] in ring_3f):
                 break
-        if use_3f and anc_ptr < n_anc:
+        if use_3f:
+            if grabbed and rel_i in needed_3f:
+                ok_r, fr_r = cap.retrieve()
+                if ok_r and fr_r is not None:
+                    ring_3f[rel_i] = fr_r
             tgt = anchor_indices[anc_ptr]
-            if rel_i == tgt - step_3f:
-                ok_p, fr_p = cap.retrieve()
-                if ok_p and fr_p is not None:
-                    buf_prev_3f = fr_p
-            if rel_i == tgt:
-                ok_c, fr_c = cap.retrieve()
-                if ok_c and fr_c is not None:
-                    buf_curr_3f = fr_c
-                if tgt + step_3f < loop_end:
-                    continue
-            if rel_i != min(tgt + step_3f, loop_end - 1) or buf_curr_3f is None:
+            ready_idx = min(loop_end - 1, tgt + step_3f)
+            if grabbed and rel_i < ready_idx:
                 continue
-            ok_n, fr_n = cap.retrieve()
-            frame = buf_curr_3f
-            fr_prev_use = buf_prev_3f if buf_prev_3f is not None else frame
-            fr_next_use = fr_n if (ok_n and fr_n is not None) else frame
-            buf_curr_3f = None
+            if tgt not in ring_3f:
+                if not grabbed:
+                    break
+                continue
+            frame = ring_3f[tgt]
+            fr_prev_use = ring_3f.get(max(0, tgt - step_3f), frame)
+            fr_next_use = ring_3f.get(ready_idx, frame)
+            next_keep_min = (anchor_indices[anc_ptr + 1] - step_3f) if (anc_ptr + 1 < n_anc) else (loop_end + 1)
+            for old_k in [k for k in ring_3f if k < next_keep_min]:
+                del ring_3f[old_k]
         else:
-            if not (anc_ptr < n_anc and rel_i == anchor_indices[anc_ptr]):
+            if rel_i != anchor_indices[anc_ptr]:
                 continue
             ok, frame = cap.retrieve()
             if not ok or frame is None:
@@ -1581,7 +1593,8 @@ def track_ball_50hz_clip(
             anc_ptr += 1
             if progress_cb and anc_ptr % 50 == 0:
                 pct = 2.0 + 36.0 * (anc_ptr / max(1, n_anc))
-                progress_cb(pct, f"Pass 1/3 Anchor Sweep: {anc_ptr}/{n_anc} ({times_all[rel_i]-start_sec:.1f}s)")
+                t_disp = float(anchor_times[min(anc_ptr - 1, n_anc - 1)]) - start_sec
+                progress_cb(pct, f"Pass 1/3 Anchor Sweep: {anc_ptr}/{n_anc} ({t_disp:.1f}s)")
 
     _clear_accel_cache(detector.device)
 
@@ -1742,6 +1755,9 @@ def track_ball_50hz_clip(
         last_u, last_v, last_f = float(u_50[f0_a]), float(v_50[f0_a]), f0_a
 
     for c_start in range(0, N, chunk_size):
+        if stop_event is not None and stop_event.is_set():
+            cap.release()
+            raise InterruptedError("Estrazione fermata dall'utente.")
         c_end = min(N, c_start + chunk_size)
         chunk_frames: list[np.ndarray] = []
         for _ in range(c_start, c_end):
