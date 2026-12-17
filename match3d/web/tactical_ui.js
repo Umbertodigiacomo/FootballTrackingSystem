@@ -1419,10 +1419,11 @@ function initExtract2DTabWiring() {
   });
 
   document.getElementById('btnStartEx2d')?.addEventListener('click', async () => {
-    const quality = document.getElementById('ex2dQuality')?.value || 'high';
-    const fps = parseFloat(document.getElementById('ex2dFps')?.value || '2.0');
-    const ballMode = document.getElementById('ex2dBallMode')?.value || '25hz';
-    const durSec = parseFloat(document.getElementById('ex2dDurationPreset')?.value || '0');
+    // Enforce maximum-quality 4-model Pro suite (RT-DETR Zero-NMS SAHI 3x2 + ProBall 3-Frame v2 50Hz + Pitch 32-Kpts + OffScreen Ghost)
+    const quality = 'ultra';
+    const fps = 3.0;
+    const ballMode = '50hz';
+    const durSec = parseFloat(document.getElementById('ex2dDurationPreset')?.value || '240');
     const startSec = parseFloat(document.getElementById('ex2dStartSec')?.value || '0');
     const preset = document.getElementById('ex2dPreset')?.value || 'auto';
     const tl = document.getElementById('ex2dTeamLeft')?.value.trim() || '';

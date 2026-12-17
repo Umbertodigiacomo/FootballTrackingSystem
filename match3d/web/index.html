@@ -627,30 +627,25 @@
             </div>
           </div>
 
-          <!-- 4 One-Click Presets with Exact Estimated Times (Windows RTX vs CPU) -->
-          <div style="margin:12px 0 14px;">
-            <label style="display:block;font-size:12px;font-weight:700;color:#94a3b8;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.04em;">1. Scegli Profilo di Estrazione (con tempi stimati per 90 minuti su Windows RTX / CPU)</label>
-            <div id="ex2dPresetGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">
-              <button type="button" class="ex2d-preset-card" data-preset="fast_base" style="text-align:left;padding:12px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.7);color:#e2e8f0;cursor:pointer;">
-                <div style="font-weight:800;font-size:13.5px;color:#38bdf8;">⚡ Test Rapido (Base)</div>
-                <div style="font-size:11.5px;color:#94a3b8;margin-top:3px;">YOLO11n · 1.5 fps · Palla Base</div>
-                <div style="font-size:11.5px;color:#34d399;margin-top:6px;font-weight:700;">⏱ 90m: ~3 min (RTX) · ~18 min (CPU)</div>
-              </button>
-              <button type="button" class="ex2d-preset-card active" data-preset="pro_25hz" style="text-align:left;padding:12px;border-radius:10px;border:2px solid #38bdf8;background:rgba(14,165,233,0.14);color:#e2e8f0;cursor:pointer;">
-                <div style="font-weight:800;font-size:13.5px;color:#fde047;">🎯 Pro Consigliato — ProPitch + Palla 3-Frame</div>
-                <div style="font-size:11.5px;color:#cbd5e1;margin-top:3px;">ProPitch 4-Class · 2.0 fps · <strong>Palla 25 Hz Pro + Rimesse</strong></div>
-                <div style="font-size:11.5px;color:#34d399;margin-top:6px;font-weight:700;">⏱ 90m: ~12 min (RTX) · ~30 min (Mac) · ~65 min (CPU)</div>
-              </button>
-              <button type="button" class="ex2d-preset-card" data-preset="patches_25hz" style="text-align:left;padding:12px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.7);color:#e2e8f0;cursor:pointer;">
-                <div style="font-weight:800;font-size:13.5px;color:#a78bfa;">🧩 Alta Precisione Patch 3×2 + 25 Hz</div>
-                <div style="font-size:11.5px;color:#94a3b8;margin-top:3px;">SAHI 3×2 640px · 2.5 fps · Palla 25 Hz Pro</div>
-                <div style="font-size:11.5px;color:#fbbf24;margin-top:6px;font-weight:700;">⏱ 90m: ~20 min (RTX) · ~48 min (Mac)</div>
-              </button>
-              <button type="button" class="ex2d-preset-card" data-preset="ultra_50hz" style="text-align:left;padding:12px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.7);color:#e2e8f0;cursor:pointer;">
-                <div style="font-weight:800;font-size:13.5px;color:#f472b6;">🔬 Ultra Massima 50 Hz Native</div>
-                <div style="font-size:11.5px;color:#94a3b8;margin-top:3px;">SAHI 3×2 800px · 3.0 fps · Palla 50 Hz Ultra</div>
-                <div style="font-size:11.5px;color:#fb923c;margin-top:6px;font-weight:700;">⏱ 90m: ~35 min (RTX) · ~80 min (Mac)</div>
-              </button>
+          <!-- Locked Maximum-Quality 4-Model Pro Suite Banner -->
+          <div style="margin:12px 0 14px;padding:14px 16px;border-radius:12px;border:2px solid #f472b6;background:linear-gradient(135deg,rgba(244,114,182,0.14),rgba(56,189,248,0.12));">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <div style="font-weight:800;font-size:14.5px;color:#fdf2f8;">🔬 Modalità Bloccata: Qualità Massima Pro (Suite 4 Modelli Neurali Nuovi)</div>
+              <span style="font-size:11px;font-weight:800;padding:3px 9px;border-radius:999px;background:rgba(52,211,153,0.18);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;">🔒 QUALITÀ MASSIMA ATTIVA</span>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-top:10px;font-size:11.5px;color:#e2e8f0;">
+              <div style="padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.2);">
+                <strong style="color:#fde047;">🏆 Giocatori / GK / Arbitri</strong><br/>ProPitch-RTDETR (Zero-NMS) · SAHI 3×2 · 3.0 fps
+              </div>
+              <div style="padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.2);">
+                <strong style="color:#38bdf8;">⚽ Pallone 50 Hz Ultra</strong><br/>ProBall 3-Frame v2 (Anti-Dischetto) + Viterbi 3D
+              </div>
+              <div style="padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.2);">
+                <strong style="color:#34d399;">📐 Campo Zero-Deriva</strong><br/>Pitch 32-Keypoints + Line-ECC + Poligono FOV
+              </div>
+              <div style="padding:7px 10px;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.2);">
+                <strong style="color:#c084fc;">👻 Fuori Inquadratura</strong><br/>OffScreen-Ghost-Transformer (pedine stimate)
+              </div>
             </div>
           </div>
 
@@ -690,43 +685,34 @@
             <div class="config-col">
               <div class="form-row">
                 <div class="form-group">
-                  <label>Modello Giocatori</label>
-                  <select id="ex2dQuality" class="ctrl-select full-w">
-                    <option value="fast">⚡ Veloce — YOLO11n 1280px</option>
-                    <option value="high" selected>🎯 Alta Precisione — ProPitch / YOLO11 1280px</option>
-                    <option value="patches">🧩 Patch SAHI 3×2 (640px)</option>
-                    <option value="ultra">🔬 Patch SAHI 3×2 Ultra (800px)</option>
+                  <label>Modello Giocatori (Bloccato su Massima)</label>
+                  <select id="ex2dQuality" class="ctrl-select full-w" disabled style="opacity:0.92;cursor:not-allowed;border-color:rgba(244,114,182,0.5);">
+                    <option value="ultra" selected>🔬 ProPitch-RTDETR Zero-NMS — Patch SAHI 3×2 Ultra</option>
                   </select>
                 </div>
                 <div class="form-group">
-                  <label>FPS Giocatori</label>
-                  <select id="ex2dFps" class="ctrl-select full-w">
-                    <option value="1.0">1.0 fps (Veloce)</option>
-                    <option value="1.5">1.5 fps</option>
-                    <option value="2.0" selected>2.0 fps (Consigliato)</option>
-                    <option value="2.5">2.5 fps (Fluido Pro)</option>
-                    <option value="3.0">3.0 fps (Alto)</option>
-                    <option value="5.0">5.0 fps (Ultra)</option>
+                  <label>FPS Giocatori (Bloccato su Massima)</label>
+                  <select id="ex2dFps" class="ctrl-select full-w" disabled style="opacity:0.92;cursor:not-allowed;border-color:rgba(244,114,182,0.5);">
+                    <option value="3.0" selected>3.0 fps — Ultra Fluido Pro</option>
                   </select>
                 </div>
               </div>
 
               <div class="form-row">
                 <div class="form-group">
-                  <label>Motore Ball Tracking (senza postura!)</label>
-                  <select id="ex2dBallMode" class="ctrl-select full-w">
-                    <option value="base">Base (solo tracking veloce)</option>
-                    <option value="25hz" selected>⚽ 25 Hz Pro — ProBall 3-Frame + Viterbi (Consigliato!)</option>
-                    <option value="50hz">🚀 50 Hz Ultra — Nativo 50 fps + Parabole 3D</option>
+                  <label>Motore Ball Tracking (Bloccato su Massima)</label>
+                  <select id="ex2dBallMode" class="ctrl-select full-w" disabled style="opacity:0.92;cursor:not-allowed;border-color:rgba(244,114,182,0.5);">
+                    <option value="50hz" selected>🚀 50 Hz Ultra — ProBall 3-Frame v2 + Viterbi + Parabole 3D</option>
                   </select>
                 </div>
                 <div class="form-group">
                   <label>Porzione Partita da Estrarre</label>
                   <select id="ex2dDurationPreset" class="ctrl-select full-w">
-                    <option value="240">⏱ Clip Test 4 minuti (~35s su RTX!)</option>
+                    <option value="60">⏱ Clip Test Rapida 1 minuto</option>
+                    <option value="240" selected>⏱ Clip Test 4 minuti</option>
                     <option value="900">⏱ Clip 15 minuti</option>
                     <option value="2700">⏱ Un Tempo (45 minuti)</option>
-                    <option value="0" selected>🏟️ Tutta la Partita (90+ min)</option>
+                    <option value="0">🏟️ Tutta la Partita (90+ min)</option>
                   </select>
                 </div>
               </div>
