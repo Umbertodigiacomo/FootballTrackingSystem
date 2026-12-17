@@ -247,6 +247,8 @@ class NeuralFootballDetector:
             from ultralytics import RTDETR
             self.model = RTDETR(str(self.weights_path))
             self.is_rtdetr = True
+            # RT-DETR Transformer positional grid is trained at 640px (5x faster + sharper with Far-Side Zoom Boost!)
+            self.imgsz = min(self.imgsz, 640)
         else:
             self.model = YOLO(str(self.weights_path))
             self.is_rtdetr = False
