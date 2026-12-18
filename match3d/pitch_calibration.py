@@ -80,6 +80,23 @@ _NEURAL_PITCH_LOCK = threading.Lock()
 _NEURAL_PITCH_SINGLETON: "NeuralPitchKeypointLocalizer | None" = None
 
 
+def orient_homography_positive_on_pitch(H_i2p: np.ndarray, frame_shape: tuple[int, int]) -> np.ndarray:
+    """Canonical projective sign normalization: guarantees w = (H @ [u,v,1])_2 > 0 on the visible pitch!
+
+    Never divide blindly by H[2,2]: when the camera horizon passes between (0,0) and the grass,
+    H[2,2] has the OPPOSITE sign of the pitch, flipping z<0 for every FIFA pitch point in H^-1!
+    Normalizing by w at lower-center pitch (0.5*w, 0.68*h) guarantees w == +1.0 on the pitch.
+    """
+    h, w = frame_shape[:2]
+    H = np.asarray(H_i2p, dtype=np.float64)
+    w_ctr = float(H[2, 0] * (w * 0.5) + H[2, 1] * (h * 0.68) + H[2, 2])
+    if abs(w_ctr) > 1e-9:
+        return H / w_ctr
+    if abs(H[2, 2]) > 1e-9:
+        return H / abs(H[2, 2])
+    return H
+
+
 class NeuralPitchKeypointLocalizer:
     """100%-offline 32-keypoint FIFA pitch homography estimator (zero drift on camera pans/zooms!)."""
 
@@ -190,9 +207,9 @@ class NeuralPitchKeypointLocalizer:
             H_i2p = np.linalg.inv(H_p2i)
         except np.linalg.LinAlgError:
             return None, 0, reproj_err
-        if abs(H_i2p[2, 2]) < 1e-9:
+        H_i2p = orient_homography_positive_on_pitch(H_i2p, bgr.shape)
+        if not np.isfinite(H_i2p).all():
             return None, 0, reproj_err
-        H_i2p /= H_i2p[2, 2]
         return H_i2p, n_inl, reproj_err
 
 
@@ -1292,8 +1309,9 @@ class PitchHomographyTracker:
     def _score_line_alignment(self, line_map: np.ndarray, H_img_to_pitch: np.ndarray) -> tuple[float, int]:
         """Measure alignment of projected FIFA pitch lines against frame's white line map."""
         h, w = line_map.shape[:2]
+        H_pos = orient_homography_positive_on_pitch(H_img_to_pitch, (h, w))
         try:
-            H_p2i = np.linalg.inv(H_img_to_pitch)
+            H_p2i = np.linalg.inv(H_pos)
         except np.linalg.LinAlgError:
             return 0.0, 0
         pts_h = np.hstack([self.tpl_pts_m.astype(np.float64), np.ones((len(self.tpl_pts_m), 1))])
@@ -1455,7 +1473,7 @@ class PitchHomographyTracker:
             H_curr_to_prev, inl = self._track_optical_flow(self.prev_gray, gray, gmask)
             if H_curr_to_prev is not None:
                 H_pred = self.prev_H_img_to_pitch @ H_curr_to_prev
-                H_pred /= H_pred[2, 2]
+                H_pred = orient_homography_positive_on_pitch(H_pred, bgr.shape)
                 if self._is_valid_pitch_homography(H_pred, bgr.shape):
                     H_flow = H_pred
 
@@ -1598,7 +1616,7 @@ def smooth_homography_sequence(
                         pts_m[:, c, d] = savgol_filter(pts_m[:, c, d], win, 2)
                 for k in range(seg_len):
                     H_s = cv2.getPerspectiveTransform(ctrl_px, pts_m[k].astype(np.float32)).astype(np.float64)
-                    H_s /= H_s[2, 2]
+                    H_s = orient_homography_positive_on_pitch(H_s, frame_shape)
                     out[i + k] = H_s
         i = j
     return out

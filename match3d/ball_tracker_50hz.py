@@ -1602,12 +1602,18 @@ def track_ball_50hz_clip(
     _clear_accel_cache(detector.device)
 
     # PILLAR 1: Auto-Calibrate Match Ball Appearance Model from Pure Open-Grass Moving Detections!
+    # SHADOW-PROOF UPGRADE: When ProBall-3Frame v2 is active (color-invariant grayscale motion comet!),
+    # never let harsh sun->shadow HSV shifts hard-delete confident neural detections (>= 0.34)!
     ball_app_model = calibrate_ball_appearance(anchor_cands)
     for k in range(n_anc):
         for c in anchor_cands[k]:
             ok_col, sc_col = ball_app_model.score_and_allow(c["app"])
-            c["allowed_color"] = ok_col
-            c["color_score"] = sc_col
+            if not ok_col and use_3f and c["conf"] >= 0.34:
+                c["allowed_color"] = True
+                c["color_score"] = max(-0.20, float(sc_col) * 0.35)
+            else:
+                c["allowed_color"] = ok_col
+                c["color_score"] = sc_col
 
     # PILLAR 2: Self-Learning Cone Exclusion Zones + Cleat-Alarm Players!
     cone_centers, cleat_players, learn_diag = _learn_cones_and_cleat_players(anchor_cands)
@@ -1700,11 +1706,13 @@ def track_ball_50hz_clip(
             d_px = math.hypot(u - pu, v - pv)
             if d_px > gate_r:
                 continue
-            # Pillar 1: Color Fingerprint verification!
+            # Pillar 1: Color Fingerprint verification (shadow-proof inside tight lock-on gate!)
             app = extract_patch_appearance(frame_bgr, u, v, scale_x=scale_x)
             ok_col, sc_col = ball_app_model.score_and_allow(app)
             if not ok_col:
-                continue
+                if cf < 0.32:
+                    continue
+                sc_col = max(-0.20, float(sc_col) * 0.35)
             # Pillar 2a: Permanent Cone Exclusion check (tight 1.85m radius -> protects real balls on far touchline!)
             xm, ym = _project_pt(Hg, u, v, sx_w, sy_w)
             if _in_cone_zone(xm, ym, cone_centers, radius_m=1.85) and cf < 0.72:

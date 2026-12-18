@@ -161,10 +161,15 @@ def render_pitch_line_mask_in_frame(
     """Project canonical FIFA pitch lines into camera frame pixel coordinates as a uint8 mask."""
     h, w = frame_shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
+    # Canonical projective sign guard: ensure pitch center projects with positive z
+    H_p2i = np.asarray(H_pitch_to_img, dtype=np.float64)
+    z_mid = float(H_p2i[2, 0] * (PITCH_LENGTH * 0.5) + H_p2i[2, 1] * (PITCH_WIDTH * 0.5) + H_p2i[2, 2])
+    if z_mid < 0.0:
+        H_p2i = -H_p2i
 
     def proj(pts_xy: np.ndarray) -> np.ndarray | None:
         pts_h = np.hstack([pts_xy, np.ones((len(pts_xy), 1), dtype=np.float64)])
-        p = (H_pitch_to_img @ pts_h.T).T
+        p = (H_p2i @ pts_h.T).T
         ok = p[:, 2] > 1e-3
         if int(ok.sum()) < 2:
             return None

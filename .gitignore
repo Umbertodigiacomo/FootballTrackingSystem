@@ -51,3 +51,4 @@ match3d/models/propitch_rtdetr.pt
 match3d/models/proball_3frame_yolo11.pt
 match3d/models/proball_3frame_v2_yolo11.pt
 match3d/models/offscreen_imputation_net.pt
+match3d/models/dinov2_small/

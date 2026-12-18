@@ -39,6 +39,10 @@ def compute_camera_viewport_polygon(
     if H_img_to_pitch is None:
         return None
     h, w = frame_shape[:2]
+    H_pos = np.asarray(H_img_to_pitch, dtype=np.float64)
+    w_ctr = float(H_pos[2, 0] * (w * 0.5) + H_pos[2, 1] * (h * 0.68) + H_pos[2, 2])
+    if w_ctr < 0.0:
+        H_pos = -H_pos
     # Sample a dense loop around the playable frame border (skipping top scoreboard/stands strip < 12% h)
     top_y = h * 0.14
     bot_y = h * 0.96
@@ -54,7 +58,7 @@ def compute_camera_viewport_polygon(
         ]
     )
     pts_h = np.hstack([border_px, np.ones((len(border_px), 1), dtype=np.float64)])
-    proj = (H_img_to_pitch @ pts_h.T).T
+    proj = (H_pos @ pts_h.T).T
     valid = proj[:, 2] > 1e-4
     if int(valid.sum()) < 4:
         return None

@@ -33,6 +33,7 @@ from .tactical_scanner import (
     discover_match_videos,
     run_resumable_batch,
 )
+from .tactivision_engine import analyze_match_tactivision
 from .undefendable_dataset import export_undefendable_spaces_dataset
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -785,19 +786,18 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
 
         try:
             preset_obj = get_match_preset(req.preset)
-            p1_weight = 48.0 if use_pro_ball else 96.0
-            an = analyze_match_for_tactical_db(
+            p1_weight = 52.0 if use_pro_ball else 96.0
+            an = analyze_match_tactivision(
                 video_path=str(vpath),
-                fps=float(req.fps),
-                quality=req.quality,
+                track_fps=None,  # Auto: 10 fps on Mac MPS / 25 fps on NVIDIA CUDA RTX
+                export_board_fps=5.0,
                 preset=preset_obj,
                 match_title=req.match_title,
                 team_left_name=req.team_left_name,
                 team_right_name=req.team_right_name,
                 start_sec=float(req.start_sec or 0.0),
                 clip_duration_sec=float(req.duration_sec) if (req.duration_sec and float(req.duration_sec) > 0) else None,
-                zones_only=False,
-                progress_cb=lambda p, m: set_prog((p / 100.0) * p1_weight, f"[1/2 Giocatori] {m}"),
+                progress_cb=lambda p, m: set_prog((p / 100.0) * p1_weight, f"[1/2 TactiVision DINOv2+ByteTrack] {m}"),
                 stop_event=stop_ev,
             )
             if stop_ev.is_set():
@@ -831,7 +831,7 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
                     duration_sec=clip_dur,
                     board_path=bp,
                     lockon_stride=_stride,
-                    progress_cb=lambda p, m: set_prog(p1_weight + (p / 100.0) * 48.0, f"[2/2 Pallone {ball_hz}Hz] {m}"),
+                    progress_cb=lambda p, m: set_prog(p1_weight + (p / 100.0) * (96.0 - p1_weight), f"[2/2 Pallone {ball_hz}Hz] {m}"),
                     stop_event=stop_ev,
                     ref_pitch=cached_ref_pitch,
                 )
