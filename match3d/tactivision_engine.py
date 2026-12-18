@@ -514,8 +514,11 @@ def _classify_tracks_with_dinov2(
         crop_slices.append((s0, len(all_crops)))
 
     raw_embs = embedder.embed_crops(all_crops, batch_size=32) if (embedder is not None and all_crops) else None
+    dino_dim = int(raw_embs.shape[1]) if (raw_embs is not None and raw_embs.ndim == 2 and len(raw_embs) > 0) else 0
 
     feat_rows: list[np.ndarray] = []
+    ch_rows: list[np.ndarray] = []
+    has_dino: list[bool] = []
     weights: list[float] = []
     med_xs: list[float] = []
     track_bgrs: list[np.ndarray] = []
@@ -533,15 +536,22 @@ def _classify_tracks_with_dinov2(
             ch_norm = np.array([0.0, 0.0, 0.0], dtype=np.float32)
             bright_bgr = np.array([180.0, 180.0, 180.0], dtype=np.float32)
 
-        if raw_embs is not None and s1 > s0:
+        ch_rows.append(ch_norm)
+        if dino_dim > 0 and raw_embs is not None and s1 > s0:
             v_dino = raw_embs[s0:s1].mean(axis=0)
             nrm = float(np.linalg.norm(v_dino))
             if nrm > 1e-6:
                 v_dino = v_dino / nrm
             # Balanced fusion: shirt-only DINOv2 semantics + local-grass-relative Lab (handles BOTH sun/shadow AND white-vs-dark!)
             feat = np.concatenate([v_dino * 0.85, ch_norm * 1.10]).astype(np.float32)
+            has_dino.append(True)
+        elif dino_dim > 0:
+            # Uniform dimension (dino_dim + 3) even for rare low-conf tracks with 0 torso crops!
+            feat = np.concatenate([np.zeros(dino_dim, dtype=np.float32), ch_norm * 1.10]).astype(np.float32)
+            has_dino.append(False)
         else:
             feat = ch_norm.astype(np.float32)
+            has_dino.append(False)
 
         feat_rows.append(feat)
         weights.append(float(min(40, len(tr.obs))))
@@ -549,14 +559,35 @@ def _classify_tracks_with_dinov2(
         track_bgrs.append(bright_bgr)
 
     X = np.vstack(feat_rows)
+    ch_mat = np.vstack(ch_rows)
     w_arr = np.asarray(weights, dtype=np.float64)
+    has_dino_arr = np.asarray(has_dino, dtype=bool)
 
-    # Reduce DINOv2+Chroma with PCA (deterministic, zero-bloat, separates jerseys cleanly across sun & shadow!)
-    n_comp = min(8, X.shape[0] - 1, X.shape[1])
-    X_red = PCA(n_components=max(2, n_comp), random_state=42).fit_transform(X) if n_comp >= 2 else X
+    # Fit PCA + KMeans strictly on tracks with real DINOv2 crops (when >= 4 exist), then assign rare crop-less tracks via chroma!
+    fit_mask = has_dino_arr if int(has_dino_arr.sum()) >= 4 else np.ones(len(outfield_tracks), dtype=bool)
+    X_fit = X[fit_mask]
+    w_fit = w_arr[fit_mask]
 
-    km = KMeans(n_clusters=2, n_init=25, random_state=42).fit(X_red, sample_weight=w_arr)
-    labels = km.labels_
+    n_comp = min(8, X_fit.shape[0] - 1, X_fit.shape[1])
+    if n_comp >= 2:
+        pca = PCA(n_components=max(2, n_comp), random_state=42).fit(X_fit)
+        X_red_fit = pca.transform(X_fit)
+        X_red = pca.transform(X)
+    else:
+        X_red_fit = X_fit
+        X_red = X
+
+    km = KMeans(n_clusters=2, n_init=25, random_state=42).fit(X_red_fit, sample_weight=w_fit)
+    labels = km.predict(X_red)
+
+    # For rare tracks without any torso crop, classify cleanly by nearest cluster's shadow-invariant chroma (dL, a*, b*)
+    if int((~fit_mask).sum()) > 0:
+        c0_ch = np.median(ch_mat[fit_mask & (labels == 0)], axis=0) if np.any(fit_mask & (labels == 0)) else np.zeros(3)
+        c1_ch = np.median(ch_mat[fit_mask & (labels == 1)], axis=0) if np.any(fit_mask & (labels == 1)) else np.zeros(3)
+        for i in np.where(~fit_mask)[0]:
+            d0 = float(np.linalg.norm(ch_mat[i] - c0_ch))
+            d1 = float(np.linalg.norm(ch_mat[i] - c1_ch))
+            labels[i] = 0 if d0 <= d1 else 1
 
     # Determine which cluster is team_left vs team_right from first-half weighted mean X
     m0 = float(np.average([med_xs[i] for i in range(len(outfield_tracks)) if labels[i] == 0], weights=[w_arr[i] for i in range(len(outfield_tracks)) if labels[i] == 0])) if np.any(labels == 0) else 0.0
@@ -858,7 +889,7 @@ def analyze_match_tactivision(
             else:
                 persons, balls = detector.detect_two_halves(fr_full, min_conf=0.12)
                 c_list = [
-                    _extract_torso_crop_and_chroma(fr_full, x1, y1, x2, y2) if cf >= 0.30 else (None, np.array([0.0, 0.0, 0.0], dtype=np.float32), np.array([128.0, 128.0, 128.0], dtype=np.float32))
+                    _extract_torso_crop_and_chroma(fr_full, x1, y1, x2, y2) if cf >= 0.20 else (None, np.array([0.0, 0.0, 0.0], dtype=np.float32), np.array([128.0, 128.0, 128.0], dtype=np.float32))
                     for (x1, y1, x2, y2, cf, _) in persons
                 ]
                 raw_H_list.append(H_cur)
