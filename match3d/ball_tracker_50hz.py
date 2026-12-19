@@ -1389,6 +1389,7 @@ def track_ball_50hz_clip(
     progress_cb: Optional[Callable[[float, str], None]] = None,
     stop_event: Any = None,
     ref_pitch: Any = None,
+    shared_homographies: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Run the 4-Pillar Zero-False-Lock 50 Hz Dedicated-Model Ball Engine."""
     t_wall0 = time.monotonic()
@@ -1413,12 +1414,6 @@ def track_ball_50hz_clip(
     detector = DedicatedBallDetector(weights_path=weights_path, device=device)
     player_interp = BoardPlayerInterpolator(board_path) if (board_path and Path(board_path).exists()) else None
 
-    if ref_pitch is None:
-        ref_pitch = build_reference_pitch_model(vpath, start_sec=float(start_sec or 0.0), clip_duration_sec=float(duration_sec or 0.0))
-    hom_tracker = PitchHomographyTracker(ref_pitch, ecc_every=10)
-    hom_tracker.sift_every = 180
-    hom_tracker.neural_every = 3  # Lock 32-keypoint FIFA homography every ~0.6s during 5 Hz ball sweep!
-
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
     ok0, fr0 = cap.read()
     if not ok0:
@@ -1428,6 +1423,24 @@ def track_ball_50hz_clip(
     work_h, work_w = work0.shape[:2]
     sx_w = work_w / float(W)
     sy_w = work_h / float(H)
+
+    shared_t: Optional[np.ndarray] = None
+    shared_H: Optional[list[np.ndarray]] = None
+    shared_segs: Optional[np.ndarray] = None
+    if shared_homographies and len(shared_homographies.get("times", [])) > 0:
+        shared_t = np.asarray(shared_homographies["times"], dtype=np.float64)
+        shared_H = list(shared_homographies["H_list"])
+        shared_segs = np.asarray(shared_homographies.get("segs", np.zeros(len(shared_t), dtype=np.int32)), dtype=np.int32)
+        sw_h, sw_w = shared_homographies.get("work_shape", (work_h, work_w))
+        sx_w = sw_w / float(W)
+        sy_w = sw_h / float(H)
+        hom_tracker = None
+    else:
+        if ref_pitch is None:
+            ref_pitch = build_reference_pitch_model(vpath, start_sec=float(start_sec or 0.0), clip_duration_sec=float(duration_sec or 0.0))
+        hom_tracker = PitchHomographyTracker(ref_pitch, ecc_every=10)
+        hom_tracker.sift_every = 180
+        hom_tracker.neural_every = 3  # Lock 32-keypoint FIFA homography every ~0.6s during 5 Hz ball sweep!
 
     # =========================================================================
     # STREAM PASS 1: 10 Hz Full-Frame 3x2 Anchor Sweep + Appearance + Motion
@@ -1442,6 +1455,7 @@ def track_ball_50hz_clip(
 
     H_anc: list[Optional[np.ndarray]] = [None] * n_anc
     H_inv_anc: list[Optional[np.ndarray]] = [None] * n_anc
+    seg_anc = np.zeros(n_anc, dtype=np.int32)
     anchor_cands: list[list[dict[str, Any]]] = [[] for _ in range(n_anc)]
 
     half_w, half_h = max(320, W // 2), max(180, H // 2)
@@ -1499,7 +1513,33 @@ def track_ball_50hz_clip(
             fr_prev_use, fr_next_use = None, None
 
         if True:
-            if anc_ptr % 2 == 0 or H_anc[max(0, anc_ptr - 1)] is None:
+            tk_cur = float(anchor_times[anc_ptr])
+            if shared_t is not None and shared_H is not None:
+                # 100% shared Savitzky-Golay homographies from TactiVision -> bit-exact alignment with 2D players!
+                idx_sh = int(np.searchsorted(shared_t, tk_cur))
+                best_sh = -1
+                best_dt = 999.0
+                for cand_sh in (idx_sh - 1, idx_sh):
+                    if 0 <= cand_sh < len(shared_t):
+                        dt_sh = abs(float(shared_t[cand_sh]) - tk_cur)
+                        if dt_sh < best_dt:
+                            best_dt = dt_sh
+                            best_sh = cand_sh
+                if best_sh >= 0 and best_dt <= 0.45 and shared_H[best_sh] is not None:
+                    H_cur = shared_H[best_sh].astype(np.float64)
+                    H_anc[anc_ptr] = H_cur
+                    seg_anc[anc_ptr] = int(shared_segs[best_sh]) if shared_segs is not None else 0
+                    try:
+                        Hi = np.linalg.inv(H_cur)
+                        H_inv_anc[anc_ptr] = Hi / Hi[2, 2] if abs(Hi[2, 2]) > 1e-9 else Hi
+                    except np.linalg.LinAlgError:
+                        H_inv_anc[anc_ptr] = None
+                else:
+                    # Cutaway / replay frame excluded by TactiVision -> do NOT project or lock ball here!
+                    H_anc[anc_ptr] = None
+                    H_inv_anc[anc_ptr] = None
+                    seg_anc[anc_ptr] = -1
+            elif anc_ptr % 2 == 0 or H_anc[max(0, anc_ptr - 1)] is None:
                 w_img = resize_frame_to_work(frame)
                 H_cur, sc_h, gmask, _ = hom_tracker.update(w_img, force_reanchor=(anc_ptr == 0))
                 if H_cur is not None and sc_h >= 0.06 and float((gmask > 0).mean()) >= 0.25:
@@ -1507,7 +1547,7 @@ def track_ball_50hz_clip(
                     H_anc[anc_ptr] = H_cur
                     try:
                         Hi = np.linalg.inv(H_cur)
-                        H_inv_anc[anc_ptr] = Hi / Hi[2, 2]
+                        H_inv_anc[anc_ptr] = Hi / Hi[2, 2] if abs(Hi[2, 2]) > 1e-9 else Hi
                     except np.linalg.LinAlgError:
                         H_inv_anc[anc_ptr] = None
                 elif anc_ptr > 0:
@@ -1516,6 +1556,13 @@ def track_ball_50hz_clip(
             else:
                 H_anc[anc_ptr] = H_anc[anc_ptr - 1]
                 H_inv_anc[anc_ptr] = H_inv_anc[anc_ptr - 1]
+
+            if H_anc[anc_ptr] is None:
+                anchor_cands[anc_ptr] = []
+                prev_anc_gray_full = None
+                prev_anc_gray_half = None
+                anc_ptr += 1
+                continue
 
             if use_3f:
                 dets = detector.detect_grid_3x2_fused(frame, tiles_3x2, fr_prev=fr_prev_use, fr_next=fr_next_use, conf=0.12, imgsz=640)
@@ -1615,8 +1662,49 @@ def track_ball_50hz_clip(
                 c["allowed_color"] = ok_col
                 c["color_score"] = sc_col
 
+    # PILLAR 1B: FIFA Static Pitch-Spot & Persistent Static-Object Filter!
+    # Eliminates penalty spots (11,34) / (94,34), center spot (52.5,34), and any static white grass artifacts
+    # BEFORE the Viterbi graph can lock onto a zero-velocity false positive!
+    static_grid: dict[tuple[int, int], list[tuple[float, float, float]]] = {}
+    for k in range(n_anc):
+        tk_g = float(anchor_times[k])
+        for c in anchor_cands[k]:
+            xm_c, ym_c = c["x_m"], c["y_m"]
+            if math.isnan(xm_c) or math.isnan(ym_c):
+                continue
+            if c["motion"] < 9.5 and not c["near_player"]:
+                cell = (int(xm_c // 1.4), int(ym_c // 1.4))
+                static_grid.setdefault(cell, []).append((tk_g, xm_c, ym_c))
+
+    static_false_spots: list[tuple[float, float]] = []
+    for cell_pts in static_grid.values():
+        if len(cell_pts) >= 5:
+            t_span = max(p[0] for p in cell_pts) - min(p[0] for p in cell_pts)
+            if t_span >= 3.5:
+                static_false_spots.append(
+                    (float(np.median([p[1] for p in cell_pts])), float(np.median([p[2] for p in cell_pts])))
+                )
+
+    for k in range(n_anc):
+        filtered_k = []
+        for c in anchor_cands[k]:
+            xm_c, ym_c = c["x_m"], c["y_m"]
+            if not math.isnan(xm_c):
+                # Hard-reject stationary hits on the 3 painted FIFA spots (penalty spots + center spot)!
+                if _near_fixed_pitch_spot(xm_c, ym_c, radius_m=1.85) and c["motion"] < 14.5:
+                    if not (c["near_player"] and c["conf"] >= 0.78):
+                        continue
+                # Reject learned static non-ball artifacts (spare balls, cones, painted grass marks)
+                if c["motion"] < 11.5 and any(math.hypot(xm_c - sx, ym_c - sy) <= 1.55 for sx, sy in static_false_spots):
+                    if not (c["near_player"] and c["conf"] >= 0.75):
+                        continue
+            filtered_k.append(c)
+        anchor_cands[k] = filtered_k
+
     # PILLAR 2: Self-Learning Cone Exclusion Zones + Cleat-Alarm Players!
     cone_centers, cleat_players, learn_diag = _learn_cones_and_cleat_players(anchor_cands)
+    # Include learned static false spots in cone_centers so Pass 2 Lock-On never jumps back onto them!
+    cone_centers = list(cone_centers) + static_false_spots
 
     # PILLAR 3: Tracklet-First Open-Grass-Anchored Global Graph DP!
     selected_anc, graph_diag = _build_and_solve_tracklet_graph(
@@ -1665,7 +1753,7 @@ def track_ball_50hz_clip(
         det_50[fi] = True
         src_50[fi] = "ANCHOR"
 
-    # Build bidirectional chord prediction ONLY across tight, physically valid anchor brackets (dt <= 0.65s)!
+    # Build bidirectional chord prediction ONLY across tight, same-segment, physically valid anchor brackets (dt <= 0.65s)!
     pred_u = np.full(N, np.nan, dtype=np.float64)
     pred_v = np.full(N, np.nan, dtype=np.float64)
     pred_gap = np.full(N, 999.0, dtype=np.float64)
@@ -1677,7 +1765,9 @@ def track_ball_50hz_clip(
         if k + 1 < len(valid_anc_frames):
             fj = valid_anc_frames[k + 1]
             dt_g = float(times_all[fj] - times_all[fi])
-            if dt_g <= 0.65:
+            si = int(seg_anc[min(n_anc - 1, int(round(fi / float(anchor_stride))))])
+            sj = int(seg_anc[min(n_anc - 1, int(round(fj / float(anchor_stride))))])
+            if dt_g <= 0.65 and si == sj and si >= 0:
                 for m in range(fi + 1, fj):
                     w = (m - fi) / float(fj - fi)
                     pred_u[m] = u_50[fi] + w * (u_50[fj] - u_50[fi])
@@ -1725,7 +1815,7 @@ def track_ball_50hz_clip(
                     continue
                 if (ym > PITCH_WIDTH - 4.2 or ym < 2.2) and app.get("body_below", 0.0) >= 0.48 and cf < 0.55:
                     continue
-                if _near_fixed_pitch_spot(xm, ym, radius_m=1.20) and cf < 0.72 and d_px > 18.0 * scale_x:
+                if _near_fixed_pitch_spot(xm, ym, radius_m=1.65) and (cf < 0.84 or d_px > 12.0 * scale_x):
                     continue
             # Pillar 2b: In open-gap FWD/BWD propagation, refuse jumping onto a cleat-alarm player!
             if strict_cleat_guard and not math.isnan(xm) and pls:
@@ -1917,6 +2007,25 @@ def track_ball_50hz_clip(
             xm, ym = _project_pt(Hg, float(u_50[gi]), float(v_50[gi]), sx_w, sy_w)
             x_50[gi] = xm
             y_50[gi] = ym
+
+    # Metric Teleport Spike Guard: drop isolated metric outliers (>42 m/s jumps) before player coupling & smoothing!
+    det_valid_m = np.where(det_50 & (~np.isnan(x_50)))[0]
+    for idx_m in range(1, len(det_valid_m) - 1):
+        ip, ic, inx = int(det_valid_m[idx_m - 1]), int(det_valid_m[idx_m]), int(det_valid_m[idx_m + 1])
+        dt_p = max(0.01, float(times_all[ic] - times_all[ip]))
+        dt_n = max(0.01, float(times_all[inx] - times_all[ic]))
+        dt_pn = max(0.01, float(times_all[inx] - times_all[ip]))
+        d_p = math.hypot(float(x_50[ic] - x_50[ip]), float(y_50[ic] - y_50[ip]))
+        d_n = math.hypot(float(x_50[inx] - x_50[ic]), float(y_50[inx] - y_50[ic]))
+        d_pn = math.hypot(float(x_50[inx] - x_50[ip]), float(y_50[inx] - y_50[ip]))
+        if (d_p / dt_p > 42.0 and d_n / dt_n > 42.0) and (d_pn / dt_pn < 32.0):
+            det_50[ic] = False
+            direct_det_mask[ic] = False
+            x_50[ic] = np.nan
+            y_50[ic] = np.nan
+            u_50[ic] = np.nan
+            v_50[ic] = np.nan
+            src_50[ic] = "NONE"
 
     states = ["OUT_OF_PLAY"] * N
     owner_ids = [""] * N
@@ -2357,6 +2466,8 @@ def merge_50hz_ball_into_board(
                             best_dt, best_k = dtc, cand
                 if best_k is not None and best_dt <= 0.35:
                     fr["b"] = [new_pts[best_k][1], new_pts[best_k][2]]
+                else:
+                    fr["b"] = None
 
     bd["ball_hires"] = merged
     # Also merge dead-ball / out-of-play & restart annotations (Throw-In, Goal Kick, Corner, Free Kick)

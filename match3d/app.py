@@ -809,6 +809,7 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
                 )
 
             cached_ref_pitch = an.pop("_ref_pitch", None)
+            cached_h_cache = an.pop("_homography_cache", None)
             match_id = TACTICAL_DB.save_match_analysis(an, is_opponent_scout=False)
             bp = TACTICAL_DB.boards_dir / f"{match_id}.json.gz"
             ball_metrics = None
@@ -834,6 +835,7 @@ def _launch_extract_board2d_job(req: ExtractBoard2DRequest) -> dict[str, Any]:
                     progress_cb=lambda p, m: set_prog(p1_weight + (p / 100.0) * (96.0 - p1_weight), f"[2/2 Pallone {ball_hz}Hz] {m}"),
                     stop_event=stop_ev,
                     ref_pitch=cached_ref_pitch,
+                    shared_homographies=cached_h_cache,
                 )
                 if stop_ev.is_set():
                     raise InterruptedError("Estrazione fermata dall'utente.")

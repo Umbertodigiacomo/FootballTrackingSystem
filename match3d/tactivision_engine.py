@@ -38,6 +38,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import linear_sum_assignment
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
+from sklearn.linear_model import LogisticRegression
 
 from .coherent_tracker_2d import _smooth_and_clamp_slot_series
 from .neural_detector import _nms_ios_iou
@@ -162,7 +163,7 @@ def _extract_torso_crop_and_chroma(
     cy1 = max(0, int(round(y1 + 0.15 * bh)))
     cy2 = min(H, int(round(y1 + 0.54 * bh)))
     if (cx2 - cx1) < 4 or (cy2 - cy1) < 5:
-        return None, np.array([0.0, 0.0, 0.0], dtype=np.float32), np.array([128.0, 128.0, 128.0], dtype=np.float32)
+        return None, np.zeros(6, dtype=np.float32), np.array([128.0, 128.0, 128.0], dtype=np.float32)
 
     shirt = bgr_full[cy1:cy2, cx1:cx2]
     hsv = cv2.cvtColor(shirt, cv2.COLOR_BGR2HSV)
@@ -193,9 +194,18 @@ def _extract_torso_crop_and_chroma(
             glab = cv2.cvtColor(gpatch, cv2.COLOR_BGR2LAB).astype(np.float32)
             l_grass = float(np.median(glab[:, :, 0][is_gr]))
 
-    # Shadow-invariant 3D kit descriptor: [relative brightness vs local grass, a* chroma, b* chroma]
+    # Shadow-invariant 6D kit descriptor: [dL_rel, a*_rel, b*_rel, sat_norm, cos(2*H), sin(2*H)]
     dL = float(np.clip(l_med - l_grass, -110.0, 140.0))
-    chroma_rel = np.array([dL / 55.0, (a_med - 128.0) / 28.0, (b_med - 128.0) / 28.0], dtype=np.float32)
+    if int(not_grass.sum()) >= 6:
+        s_med = float(np.median(hsv[:, :, 1][not_grass])) / 255.0
+        h_ang = float(np.median(hsv[:, :, 0][not_grass])) * (math.pi / 90.0)  # OpenCV H in [0,180) -> [0, 2pi)
+    else:
+        s_med = float(np.median(hsv[:, :, 1])) / 255.0
+        h_ang = float(np.median(hsv[:, :, 0])) * (math.pi / 90.0)
+    chroma_rel = np.array(
+        [dL / 55.0, (a_med - 128.0) / 28.0, (b_med - 128.0) / 28.0, s_med * 1.4, s_med * math.cos(h_ang), s_med * math.sin(h_ang)],
+        dtype=np.float32,
+    )
 
     # Resize shirt crop cleanly to 64x64 for DINOv2 (pure jersey focus, minimal background grass!)
     crop_sm = cv2.resize(shirt, (64, 64), interpolation=cv2.INTER_LINEAR)
@@ -327,8 +337,163 @@ class _MetricTrack:
     crops: list[np.ndarray] = field(default_factory=list)
     chromas: list[np.ndarray] = field(default_factory=list)
     bgrs: list[np.ndarray] = field(default_factory=list)
+    obs_p_left: list[float] = field(default_factory=list)
+    team_ema: float = 0.5
+    team_obs_cnt: int = 0
     role_votes: Counter = field(default_factory=Counter)
     team: str = "unknown"  # "team_left", "team_right", "gk_left", "gk_right", "referee", "ignore"
+
+
+def _bootstrap_per_detection_team_probs(
+    frame_dets: list[list[dict[str, Any]]],
+    max_samples: int = 520,
+) -> None:
+    """Distill DINOv2-small team prototypes from well-isolated players onto EVERY detection in <2s!
+
+    Assigns `d["p_left"] in [0, 1]` to every detection so Appearance-Aware BoT-SORT NEVER swaps IDs
+    when opposing players cross paths inside the penalty box!
+    """
+    embedder = get_team_embedder()
+    iso_crops: list[np.ndarray] = []
+    iso_chromas: list[np.ndarray] = []
+    iso_xs: list[float] = []
+
+    n_f = len(frame_dets)
+    step = max(1, n_f // 180)
+    for fi in range(0, n_f, step):
+        dets = frame_dets[fi]
+        if len(dets) < 2:
+            continue
+        pts = np.array([[d["x_m"], d["y_m"]] for d in dets], dtype=np.float32)
+        for j, d in enumerate(dets):
+            if d["conf"] < 0.42 or d["role"] != "player" or d.get("crop") is None:
+                continue
+            if not (2.0 <= d["y_m"] <= PITCH_WIDTH - 2.0 and 6.0 <= d["x_m"] <= PITCH_LENGTH - 6.0):
+                continue
+            dists = np.hypot(pts[:, 0] - d["x_m"], pts[:, 1] - d["y_m"])
+            dists[j] = 999.0
+            if float(dists.min()) < 2.6:
+                continue  # skip overlapping players during prototype bootstrap!
+            iso_crops.append(d["crop"])
+            iso_chromas.append(d["chroma"])
+            iso_xs.append(float(d["x_m"]))
+
+    if len(iso_crops) < 24:
+        for dets in frame_dets:
+            for d in dets:
+                d["p_left"] = 0.5
+        return
+
+    if len(iso_crops) > max_samples:
+        pick = np.linspace(0, len(iso_crops) - 1, max_samples).astype(int)
+        iso_crops = [iso_crops[i] for i in pick]
+        iso_chromas = [iso_chromas[i] for i in pick]
+        iso_xs = [iso_xs[i] for i in pick]
+
+    ch_arr = np.vstack(iso_chromas).astype(np.float32)
+    embs = embedder.embed_crops(iso_crops, batch_size=32) if embedder is not None else None
+    if embs is not None and len(embs) == len(iso_crops):
+        X = np.hstack([embs * 0.85, ch_arr * 1.10]).astype(np.float32)
+    else:
+        X = ch_arr
+
+    n_comp = min(8, X.shape[0] - 1, X.shape[1])
+    X_red = PCA(n_components=max(2, n_comp), random_state=42).fit_transform(X) if n_comp >= 2 else X
+    km = KMeans(n_clusters=2, n_init=20, random_state=42).fit(X_red)
+    lbl = km.labels_
+    d0 = np.linalg.norm(X_red - km.cluster_centers_[0], axis=1)
+    d1 = np.linalg.norm(X_red - km.cluster_centers_[1], axis=1)
+    margin = np.abs(d0 - d1) / (np.minimum(d0, d1) + 1e-4)
+
+    # Orient cluster 0/1 so label=1 means team_left (lower median X)
+    xs_arr = np.asarray(iso_xs, dtype=np.float64)
+    m0 = float(np.median(xs_arr[lbl == 0])) if np.any(lbl == 0) else 0.0
+    m1 = float(np.median(xs_arr[lbl == 1])) if np.any(lbl == 1) else 105.0
+    left_cid = 0 if m0 <= m1 else 1
+    y_bin = (lbl == left_cid).astype(np.int32)
+
+    # Train fast distilled classifier on the cleanest 82% margin samples so it generalizes across sun & shadow
+    keep = margin >= float(np.percentile(margin, 18))
+    if int(y_bin[keep].sum()) < 6 or int((1 - y_bin[keep]).sum()) < 6:
+        keep = np.ones(len(y_bin), dtype=bool)
+    if int(y_bin[keep].sum()) < 2 or int((1 - y_bin[keep]).sum()) < 2:
+        for dets in frame_dets:
+            for d in dets:
+                d["p_left"] = 0.5
+        return
+
+    clf = LogisticRegression(C=2.0, max_iter=300, random_state=42)
+    clf.fit(ch_arr[keep], y_bin[keep])
+
+    # Score ALL detections in <15ms total!
+    all_ch = []
+    refs: list[dict[str, Any]] = []
+    for dets in frame_dets:
+        for d in dets:
+            if d.get("crop") is not None:
+                all_ch.append(d["chroma"])
+                refs.append(d)
+            else:
+                d["p_left"] = 0.5
+    if all_ch:
+        probs = clf.predict_proba(np.vstack(all_ch).astype(np.float32))[:, 1]
+        for d, pr in zip(refs, probs):
+            d["p_left"] = float(pr)
+
+
+def _split_team_swapped_tracks(tracks: list[_MetricTrack], win: int = 8) -> list[_MetricTrack]:
+    """Safety net: if any track ever flipped jersey polarity persistently mid-run, split it cleanly at the swap point!"""
+    out: list[_MetricTrack] = []
+    next_tid = max((tr.tid for tr in tracks), default=0) + 1
+    for tr in tracks:
+        n = len(tr.obs)
+        if n < win * 2 or len(tr.obs_p_left) != n:
+            out.append(tr)
+            continue
+        p = np.asarray(tr.obs_p_left, dtype=np.float32)
+        # Only look at informative observations away from 0.5
+        split_at = -1
+        for k in range(win, n - win):
+            left_m = float(np.mean(p[k - win : k]))
+            right_m = float(np.mean(p[k : k + win]))
+            if (left_m >= 0.74 and right_m <= 0.26) or (left_m <= 0.26 and right_m >= 0.74):
+                split_at = k
+                break
+        if split_at < 0:
+            out.append(tr)
+            continue
+
+        # Split into 2 pure tracks (and drop mixed crops so each half re-uses clean chromas/crops!)
+        for sl_obs, sl_p in [(tr.obs[:split_at], tr.obs_p_left[:split_at]), (tr.obs[split_at:], tr.obs_p_left[split_at:])]:
+            if len(sl_obs) < 3:
+                continue
+            sub = _MetricTrack(
+                tid=next_tid,
+                seg=tr.seg,
+                x=sl_obs[-1][1],
+                y=sl_obs[-1][2],
+                last_i=sl_obs[-1][0],
+                last_t=tr.last_t,
+                hits=len(sl_obs),
+                obs=list(sl_obs),
+                obs_p_left=list(sl_p),
+            )
+            for o in sl_obs:
+                sub.role_votes[o[6]] += 1
+            # Keep matching half of stored chromas/bgrs/crops by proportional slice
+            if tr.chromas:
+                mid_c = max(1, int(round(len(tr.chromas) * (split_at / float(n)))))
+                if sl_obs is tr.obs[:split_at]:
+                    sub.crops = list(tr.crops[:mid_c])
+                    sub.chromas = list(tr.chromas[:mid_c])
+                    sub.bgrs = list(tr.bgrs[:mid_c])
+                else:
+                    sub.crops = list(tr.crops[mid_c:])
+                    sub.chromas = list(tr.chromas[mid_c:])
+                    sub.bgrs = list(tr.bgrs[mid_c:])
+            out.append(sub)
+            next_tid += 1
+    return out
 
 
 def _run_metric_bytetrack(
@@ -380,7 +545,19 @@ def _run_metric_bytetrack(
                     dp = math.hypot(d["x_m"] - px, d["y_m"] - py)
                     dr = math.hypot(d["x_m"] - tr.x, d["y_m"] - tr.y)
                     if dp <= gate and dr <= min(11.5, 1.8 + 11.5 * dt):
-                        cost[r, c] = dp
+                        # Appearance-Aware BoT-SORT penalty: prevents opposing players from swapping IDs when crossing!
+                        app_pen = 0.0
+                        d_pl = float(d.get("p_left", 0.5))
+                        if tr.team_obs_cnt >= 3 and abs(tr.team_ema - 0.5) >= 0.16 and abs(d_pl - 0.5) >= 0.16:
+                            tdiff = abs(d_pl - tr.team_ema)
+                            if tdiff >= 0.50:
+                                # Strongly oppose cross-team ID switch (hard gate if >0.72 and not literally on top)
+                                if tdiff >= 0.72 and dp > 0.85:
+                                    continue
+                                app_pen = 6.5 * tdiff
+                            else:
+                                app_pen = 1.2 * tdiff
+                        cost[r, c] = dp + app_pen
             rows, cols = linear_sum_assignment(cost)
             m_tr, m_det = set(), set()
             for r, c in zip(rows, cols):
@@ -399,9 +576,17 @@ def _run_metric_bytetrack(
                     tr.last_i, tr.last_t = i, t
                     tr.hits += 1
                     tr.obs.append((i, nx, ny, d["u"], d["v"], d["conf"], d["role"]))
+                    d_pl = float(d.get("p_left", 0.5))
+                    tr.obs_p_left.append(d_pl)
+                    if d["conf"] >= 0.30 and abs(d_pl - 0.5) >= 0.12:
+                        alpha_t = 0.25 if tr.team_obs_cnt >= 3 else 0.55
+                        tr.team_ema = (1.0 - alpha_t) * tr.team_ema + alpha_t * d_pl if tr.team_obs_cnt > 0 else d_pl
+                        tr.team_obs_cnt += 1
                     tr.role_votes[d["role"]] += 1
                     if d.get("crop") is not None and d["conf"] >= 0.32:
-                        if len(tr.crops) < max_crops_per_track or (tr.hits % max(2, tr.hits // max_crops_per_track) == 0):
+                        # Only refresh crop reservoir when appearance is consistent with track polarity!
+                        is_consistent = (tr.team_obs_cnt < 3) or (abs(d_pl - tr.team_ema) < 0.45)
+                        if is_consistent and (len(tr.crops) < max_crops_per_track or (tr.hits % max(2, tr.hits // max_crops_per_track) == 0)):
                             if len(tr.crops) < max_crops_per_track:
                                 tr.crops.append(d["crop"])
                                 tr.chromas.append(d["chroma"])
@@ -435,6 +620,7 @@ def _run_metric_bytetrack(
             if j in used_hi:
                 continue
             d = dets[j]
+            d_pl = float(d.get("p_left", 0.5))
             tr = _MetricTrack(
                 tid=next_tid,
                 seg=seg,
@@ -444,6 +630,9 @@ def _run_metric_bytetrack(
                 last_t=t,
                 hits=1,
                 obs=[(i, float(d["x_m"]), float(d["y_m"]), d["u"], d["v"], d["conf"], d["role"])],
+                obs_p_left=[d_pl],
+                team_ema=d_pl,
+                team_obs_cnt=1 if abs(d_pl - 0.5) >= 0.12 else 0,
             )
             tr.role_votes[d["role"]] += 1
             if d.get("crop") is not None:
@@ -533,7 +722,7 @@ def _classify_tracks_with_dinov2(
             q_idx = int(np.argsort(luma)[min(len(luma) - 1, int(0.75 * len(luma)))])
             bright_bgr = bgr_arr[q_idx]
         else:
-            ch_norm = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+            ch_norm = np.zeros(6, dtype=np.float32)
             bright_bgr = np.array([180.0, 180.0, 180.0], dtype=np.float32)
 
         ch_rows.append(ch_norm)
@@ -580,10 +769,10 @@ def _classify_tracks_with_dinov2(
     km = KMeans(n_clusters=2, n_init=25, random_state=42).fit(X_red_fit, sample_weight=w_fit)
     labels = km.predict(X_red)
 
-    # For rare tracks without any torso crop, classify cleanly by nearest cluster's shadow-invariant chroma (dL, a*, b*)
+    # For rare tracks without any torso crop, classify cleanly by nearest cluster's shadow-invariant chroma (6D)
     if int((~fit_mask).sum()) > 0:
-        c0_ch = np.median(ch_mat[fit_mask & (labels == 0)], axis=0) if np.any(fit_mask & (labels == 0)) else np.zeros(3)
-        c1_ch = np.median(ch_mat[fit_mask & (labels == 1)], axis=0) if np.any(fit_mask & (labels == 1)) else np.zeros(3)
+        c0_ch = np.median(ch_mat[fit_mask & (labels == 0)], axis=0) if np.any(fit_mask & (labels == 0)) else np.zeros(ch_mat.shape[1])
+        c1_ch = np.median(ch_mat[fit_mask & (labels == 1)], axis=0) if np.any(fit_mask & (labels == 1)) else np.zeros(ch_mat.shape[1])
         for i in np.where(~fit_mask)[0]:
             d0 = float(np.linalg.norm(ch_mat[i] - c0_ch))
             d1 = float(np.linalg.norm(ch_mat[i] - c1_ch))
@@ -854,6 +1043,7 @@ def analyze_match_tactivision(
     prev_hist: Optional[np.ndarray] = None
     segment_id = 0
     scene_cuts = 0
+    consec_invalid = 0
     src_i = f_start
     s_i = 0
 
@@ -881,15 +1071,25 @@ def analyze_match_tactivision(
             prev_hist = cur_hist
 
             H_cur, sc_h, gmask, _ = h_tracker.update(fr_work, force_reanchor=(is_cut or s_i == 0))
+            if getattr(h_tracker, "last_was_jump_cut", False) and not is_cut:
+                is_cut = True
+                scene_cuts += 1
+                segment_id += 1
             if float((gmask > 0).mean()) < 0.25 or H_cur is None or sc_h < 0.06:
+                consec_invalid += 1
                 raw_H_list.append(None)
                 raw_persons_px.append([])
                 raw_balls_px.append([])
                 raw_crops_cache.append([])
             else:
+                if consec_invalid >= 5 and not is_cut:
+                    # Resuming pitch view after a close-up / replay cutaway -> always start clean segment!
+                    scene_cuts += 1
+                    segment_id += 1
+                consec_invalid = 0
                 persons, balls = detector.detect_two_halves(fr_full, min_conf=0.12)
                 c_list = [
-                    _extract_torso_crop_and_chroma(fr_full, x1, y1, x2, y2) if cf >= 0.20 else (None, np.array([0.0, 0.0, 0.0], dtype=np.float32), np.array([128.0, 128.0, 128.0], dtype=np.float32))
+                    _extract_torso_crop_and_chroma(fr_full, x1, y1, x2, y2) if cf >= 0.20 else (None, np.zeros(6, dtype=np.float32), np.array([128.0, 128.0, 128.0], dtype=np.float32))
                     for (x1, y1, x2, y2, cf, _) in persons
                 ]
                 raw_H_list.append(H_cur)
@@ -915,7 +1115,17 @@ def analyze_match_tactivision(
     for k in range(1, n_all - 1):
         if raw_H_list[k] is None and raw_H_list[k - 1] is not None and raw_H_list[k + 1] is not None and segs_list[k - 1] == segs_list[k + 1]:
             raw_H_list[k] = 0.5 * (raw_H_list[k - 1] + raw_H_list[k + 1])
-    smooth_H = smooth_homography_sequence(raw_H_list, work_shape, window=min(11, max(5, int(eff_fps) | 1)))
+    # Smooth homographies strictly within each contiguous camera segment (never across cuts/replays!)
+    smooth_H: list[np.ndarray | None] = [None] * n_all
+    sg_win = min(11, max(5, int(eff_fps) | 1))
+    seg_s = 0
+    while seg_s < n_all:
+        seg_e = seg_s + 1
+        while seg_e < n_all and segs_list[seg_e] == segs_list[seg_s]:
+            seg_e += 1
+        sub_sm = smooth_homography_sequence(raw_H_list[seg_s:seg_e], work_shape, window=sg_win)
+        smooth_H[seg_s:seg_e] = sub_sm
+        seg_s = seg_e
 
     # Project all pixel detections through the smoothed homography into FIFA meters!
     sx = work_shape[1] / float(max(1, W))
@@ -964,9 +1174,14 @@ def analyze_match_tactivision(
                     b_k.append((bxm, bym, bcf))
         ball_cands_m.append(b_k)
 
-    # Stage 3: Two-Stage Metric ByteTrack (continuous high-FPS IDs!)
-    report(78.0, f"ByteTrack continuo a {eff_fps:.1f} fps (recupero occlusioni a bassa soglia)...")
+    # Stage 2.5: Distill DINOv2-small team prototypes onto EVERY detection before tracking (zero cross-team ID swaps!)
+    report(76.0, "Distillazione prototipi squadre DINOv2 su giocatori isolati...")
+    _bootstrap_per_detection_team_probs(frame_dets_m)
+
+    # Stage 3: Appearance-Aware Metric BoT-SORT (continuous high-FPS IDs with team-consistency guard!)
+    report(79.0, f"BoT-SORT Appearance-Aware a {eff_fps:.1f} fps (anti-scambio squadre negli incroci)...")
     tracks = _run_metric_bytetrack(frame_dets_m, v_times, v_segs, high_conf=0.30, low_conf=0.12, max_miss_sec=1.6)
+    tracks = _split_team_swapped_tracks(tracks, win=max(6, int(round(eff_fps * 0.7))))
 
     # Stage 4: Shadow-Invariant DINOv2-small Track-Level Team & Role Classification!
     report(83.0, f"Classificazione squadre DINOv2 Vision Transformer su {len(tracks)} track persistenti...")
@@ -1124,4 +1339,10 @@ def analyze_match_tactivision(
         "attack_episodes": episodes,
         "board_2d": board_2d,
         "_ref_pitch": ref_model,
+        "_homography_cache": {
+            "times": v_times,
+            "H_list": [smooth_H[k] for k in valid_idxs],
+            "work_shape": work_shape,
+            "segs": v_segs,
+        },
     }

@@ -1185,6 +1185,9 @@ class PitchHomographyTracker:
         self.prev_H_img_to_pitch: np.ndarray | None = None
         self.frames_since_reanchor: int = 999
         self.frame_counter: int = 0
+        self.last_was_jump_cut: bool = False
+        self.last_flow_inliers: int = 0
+        self._pending_jump_ctr: tuple[float, float] | None = None
 
     def _match_sift_target(
         self,
@@ -1456,10 +1459,14 @@ class PitchHomographyTracker:
             grass_mask
             line_map
         """
+        self.last_was_jump_cut = False
+        self.last_flow_inliers = 0
         gmask = segment_grass_mask(bgr)
         grass_ratio = float((gmask > 0).mean())
         if grass_ratio < 0.18:
             self.prev_gray = None
+            self.prev_H_img_to_pitch = None
+            self._pending_jump_ctr = None
             return None, 0.0, gmask, np.zeros(bgr.shape[:2], dtype=np.float32)
 
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
@@ -1469,26 +1476,32 @@ class PitchHomographyTracker:
 
         # 1. Optical-flow propagation from previous frame (fast ~1.5ms bridge & temporal cross-check)
         H_flow: np.ndarray | None = None
+        flow_broken = False
         if self.prev_gray is not None and self.prev_H_img_to_pitch is not None and not force_reanchor:
             H_curr_to_prev, inl = self._track_optical_flow(self.prev_gray, gray, gmask)
-            if H_curr_to_prev is not None:
+            self.last_flow_inliers = int(inl)
+            if H_curr_to_prev is not None and inl >= 10:
                 H_pred = self.prev_H_img_to_pitch @ H_curr_to_prev
                 H_pred = orient_homography_positive_on_pitch(H_pred, bgr.shape)
                 if self._is_valid_pitch_homography(H_pred, bgr.shape):
                     H_flow = H_pred
+            else:
+                flow_broken = True
 
-        # 1B. Direct 32-Keypoint Neural FIFA Pitch Lock (ZERO pan drift on broadcast & tactical cams!)
+        # 1B. Direct 32-Keypoint Neural FIFA Pitch Lock (ZERO pan drift, ZERO random SIFT anchor corruption!)
         lmap: np.ndarray | None = None
         used_neural = False
         if self.neural_localizer is not None:
             run_neural = (
                 force_reanchor
+                or flow_broken
                 or H_flow is None
+                or self._pending_jump_ctr is not None
                 or self.neural_every <= 1
                 or (self.frame_counter % self.neural_every == 0)
             )
             if run_neural:
-                H_nn, n_inl, _ = self.neural_localizer.predict_homography(bgr)
+                H_nn, n_inl, reproj_err = self.neural_localizer.predict_homography(bgr)
                 if H_nn is not None and self._is_valid_pitch_homography(H_nn, bgr.shape):
                     lmap = extract_white_line_map(bgr, gmask, blur_sigma=1.6)
                     sc_nn, _ = self._score_line_alignment(lmap, H_nn)
@@ -1498,30 +1511,46 @@ class PitchHomographyTracker:
                         if sc_nn_ecc > sc_nn and self._is_valid_pitch_homography(H_nn_ecc, bgr.shape):
                             H_nn, sc_nn = H_nn_ecc, sc_nn_ecc
 
-                    # Anti-mirror-flip & temporal continuity check against optical flow!
-                    accept_nn = sc_nn >= 0.11
-                    if accept_nn and H_flow is not None:
+                    # Geometric acceptance: NEVER reject a 7+ keypoint / <=3.8px neural lock just because players occlude white lines!
+                    strong_nn = (n_inl >= 7 and reproj_err <= 3.8) or (n_inl >= 5 and reproj_err <= 2.4 and sc_nn >= 0.04)
+                    accept_nn = strong_nn or (sc_nn >= 0.11 and reproj_err <= 6.0)
+
+                    if accept_nn and H_flow is not None and not force_reanchor and not flow_broken:
                         hh, ww = bgr.shape[:2]
-                        ctr_px = np.array([ww * 0.5, hh * 0.55, 1.0], dtype=np.float64)
+                        ctr_px = np.array([ww * 0.5, hh * 0.58, 1.0], dtype=np.float64)
                         p_fl = H_flow @ ctr_px
                         p_nn = H_nn @ ctr_px
-                        jump_m = (
-                            math.hypot(p_nn[0] / p_nn[2] - p_fl[0] / p_fl[2], p_nn[1] / p_nn[2] - p_fl[1] / p_fl[2])
-                            if (abs(p_fl[2]) > 1e-6 and abs(p_nn[2]) > 1e-6)
-                            else 0.0
-                        )
-                        sc_fl, _ = self._score_line_alignment(lmap, H_flow)
-                        if jump_m > 22.0 and not force_reanchor:
-                            # Impossible >22m camera teleport without scene cut -> require overwhelming line proof!
-                            if sc_nn < max(0.24, sc_fl + 0.08):
+                        nn_xy = (float(p_nn[0] / p_nn[2]), float(p_nn[1] / p_nn[2])) if abs(p_nn[2]) > 1e-6 else (52.5, 34.0)
+                        fl_xy = (float(p_fl[0] / p_fl[2]), float(p_fl[1] / p_fl[2])) if abs(p_fl[2]) > 1e-6 else nn_xy
+                        jump_m = math.hypot(nn_xy[0] - fl_xy[0], nn_xy[1] - fl_xy[1])
+                        if jump_m > 22.0:
+                            # 2-frame neural consensus unlocks genuine camera cuts/replays immediately while rejecting 1-frame glitches!
+                            if (
+                                self._pending_jump_ctr is not None
+                                and math.hypot(nn_xy[0] - self._pending_jump_ctr[0], nn_xy[1] - self._pending_jump_ctr[1]) <= 14.0
+                            ):
+                                self._pending_jump_ctr = None
+                                self.last_was_jump_cut = True
+                                accept_nn = True
+                            else:
+                                self._pending_jump_ctr = nn_xy
                                 accept_nn = False
-                        elif n_inl <= 5 and sc_fl > sc_nn + 0.05:
-                            accept_nn = False
-                        if not accept_nn and sc_fl >= 0.10:
-                            H_est, score = H_flow, sc_fl
+                        else:
+                            self._pending_jump_ctr = None
+                            if n_inl <= 5 and not strong_nn:
+                                sc_fl, _ = self._score_line_alignment(lmap, H_flow)
+                                if sc_fl > sc_nn + 0.06:
+                                    accept_nn = False
+                    elif accept_nn:
+                        self._pending_jump_ctr = None
+                        if flow_broken and self.prev_H_img_to_pitch is not None:
+                            self.last_was_jump_cut = True
 
                     if accept_nn:
-                        H_est, score, used_neural = H_nn, sc_nn, True
+                        # Report confidence floor >= 0.25 for strong 32-keypoint geometric locks
+                        H_est = H_nn
+                        score = max(float(sc_nn), 0.28 if strong_nn else 0.12)
+                        used_neural = True
 
         if used_neural and H_est is not None:
             self.prev_gray = gray
@@ -1531,12 +1560,26 @@ class PitchHomographyTracker:
 
         H_est = H_flow
 
-        # Only extract white-line map when re-anchoring, refining with ECC, or checking alignment
-        # When neural pitch localizer is active and fell back to optical flow, ALWAYS score real line alignment!
+        # When 32-keypoint neural localizer is installed, NEVER fall back to legacy single-frame SIFT
+        # (which could false-match the opposite half of the pitch during zoomed close-ups / replays!).
+        if self.neural_localizer is not None:
+            if H_est is None:
+                self.prev_gray = gray
+                self.prev_H_img_to_pitch = None
+                return None, 0.0, gmask, (lmap if lmap is not None else np.zeros(bgr.shape[:2], dtype=np.float32))
+            if lmap is None:
+                lmap = extract_white_line_map(bgr, gmask, blur_sigma=1.6)
+            score_pred, _ = self._score_line_alignment(lmap, H_est)
+            self.prev_gray = gray
+            self.prev_H_img_to_pitch = H_est
+            self.frames_since_reanchor += 1
+            # Keep flow-bridged frames alive briefly between neural locks
+            return H_est, max(float(score_pred), 0.14 if self.frames_since_reanchor <= 6 else float(score_pred)), gmask, lmap
+
+        # Legacy SIFT + ECC path (only used when pitch_keypoints_yolo.pt is NOT present)
         do_check = (
             H_est is None
             or force_reanchor
-            or self.neural_localizer is not None
             or self.frame_counter % self.ecc_every == 0
             or self.frames_since_reanchor >= self.sift_every
         )
